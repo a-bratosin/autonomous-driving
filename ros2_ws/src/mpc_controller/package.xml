@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mpc_controller</name>
+  <version>2.0.0</version>
+  <description>NMPC holonom pentru sasiu mecanum (CasADi/IPOPT).</description>
+  <maintainer email="you@example.com">a-bratosin</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>robot_core</depend>
+
+  <export><build_type>ament_python</build_type></export>
+</package>

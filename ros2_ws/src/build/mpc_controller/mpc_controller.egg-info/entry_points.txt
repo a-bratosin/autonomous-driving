@@ -1,0 +1,3 @@
+[console_scripts]
+mpc_node = mpc_controller.mpc_node:main
+

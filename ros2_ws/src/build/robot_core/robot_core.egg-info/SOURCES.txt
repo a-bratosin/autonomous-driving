@@ -1,0 +1,14 @@
+package.xml
+setup.py
+resource/robot_core
+robot_core/__init__.py
+robot_core/esp32_bridge.py
+robot_core/mecanum.py
+robot_core/protocol.py
+robot_core.egg-info/PKG-INFO
+robot_core.egg-info/SOURCES.txt
+robot_core.egg-info/dependency_links.txt
+robot_core.egg-info/entry_points.txt
+robot_core.egg-info/requires.txt
+robot_core.egg-info/top_level.txt
+robot_core.egg-info/zip-safe

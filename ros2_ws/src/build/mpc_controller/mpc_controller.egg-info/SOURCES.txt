@@ -1,0 +1,13 @@
+package.xml
+setup.py
+data/Trajectory_data_8.mat
+mpc_controller/__init__.py
+mpc_controller/mpc_node.py
+mpc_controller.egg-info/PKG-INFO
+mpc_controller.egg-info/SOURCES.txt
+mpc_controller.egg-info/dependency_links.txt
+mpc_controller.egg-info/entry_points.txt
+mpc_controller.egg-info/requires.txt
+mpc_controller.egg-info/top_level.txt
+mpc_controller.egg-info/zip-safe
+resource/mpc_controller
