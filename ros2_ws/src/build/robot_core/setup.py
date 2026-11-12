@@ -1,1 +1,0 @@
-/root/ros2_ws/src/robot_core/setup.py

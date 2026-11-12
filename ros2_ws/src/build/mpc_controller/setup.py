@@ -1,1 +1,0 @@
-/root/ros2_ws/src/mpc_controller/setup.py

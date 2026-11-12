@@ -1,3 +1,0 @@
-[console_scripts]
-esp32_bridge = robot_core.esp32_bridge:main
-

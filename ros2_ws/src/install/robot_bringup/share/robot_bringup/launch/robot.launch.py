@@ -1,1 +1,0 @@
-/root/ros2_ws/src/robot_bringup/launch/robot.launch.py
