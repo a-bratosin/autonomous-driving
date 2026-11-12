@@ -1,37 +1,49 @@
-# Toti parametrii geometrici si de tuning intr-un singur loc.
-# Valorile marcate DE MASURAT trebuie luate de pe sasiul real.
-
-/**:
-  ros__parameters:
-    # --- Geometrie sasiu ---
-    wheel_radius: 0.048       # roti goBILDA de 96 mm
-    lx: 0.10                  # DE MASURAT: jumatate din ampatament (fata-spate)
-    ly: 0.10                  # DE MASURAT: jumatate din ecartament (stanga-dreapta)
-
-    # 312 rpm la 12 V, fara sarcina = 32.67 rad/s. Sub sarcina nu ajungi acolo,
-    # asa ca lasa ~15% marja ca PID-ul sa aiba autoritate cand e nevoie.
-    wheel_speed_max: 28.0
+# Parametrii Strafer pentru ESP32 cu basic_for200hz.ino (modul stream).
+# Geometria si factorii rotilor sunt in firmware si in mpc_core.py (masurati, vezi
+# rezumat_pidf_200hz.md); aici sunt doar legatura si MPC-ul.
 
 esp32_bridge:
   ros__parameters:
-    port: /dev/esp32          # nume stabil dat de regula udev
-    baud: 921600
-    cmd_timeout: 0.5
+    port: /dev/ttyUSB0        # /dev/esp32 dupa ce se instaleaza udev/99-robot.rules
+    baud: 115200
+    reset_origin: true        # "stream r": locul de pornire devine (0, 0, 0)
+    plan_timeout: 0.25        # s fara plan nou -> STOP (ESP32 opreste si el la 0.3 s)
+    esp_feedback: true        # corectia PD dupa Pinpoint pe ESP32 (varianta B)
     publish_tf: true
+    log_file: ''              # de ex. /root/ros2_ws/loguri/tele.csv
 
 mpc_node:
   ros__parameters:
     Ts: 0.1
-    N: 10
+    N: 20                     # orizont 2 s; 60 de variabile, ~11 ms pe Jetson (simulare)
+    n_send: 10
+    solver: qpoases
 
-    # Constanta de timp a buclei interioare de viteza de pe ESP32.
-    # DE MASURAT: da un treapta de viteza pe o roata, inregistreaza /wheel_states
-    # si citeste timpul pana la 63% din valoarea finala.
-    tau_v: 0.15
-    tau_w: 0.15
+    # Traseul, ca la comenzile firmware-ului (cm, grade):
+    #   elipsa [a, b, ture, mod]   cerc [r, ture, mod]   linie [dx, dy, du]   tine [0]
+    # mod 0 = fata tot timpul in sus, 1 = fata pe directia de mers
+    traj: elipsa
+    traj_args: [60.0, 35.0, 1.0, 0.0]
+    v: 30.0                   # cm/s
+    acc: 60.0                 # cm/s^2
+    start_delay: 1.0
+    settle: 1.5
 
-    # [x, y, theta, vx, vy, wz]. Ponderile vechi (500/500/1000/100/100/1000)
-    # erau pentru un model la nivel de forta, cu alte unitati - nu se transfera.
-    Q: [200.0, 200.0, 400.0, 5.0, 5.0, 5.0]
-    R: [1.0, 1.0, 1.0]        # penalizeaza variatia comenzii, nu marimea ei
-    P_scale: 5.0
+    init_from_plan: true
+    reset_pos: 0.05
+    reset_h: 0.15
+
+    # Ponderi [x, y, unghi]
+    q_pos: [40.0, 40.0, 10.0]
+    q_vel: [1.0, 1.0, 0.3]
+    r_acc: [0.05, 0.05, 0.01]
+    r_jerk: [0.2, 0.2, 0.05]
+    terminal: 5.0
+
+    # Limite
+    rpm_max: 190.0            # 60 % putere ~ 217 RPM, minus rezerva pentru corectia ESP32
+    v_max: 0.6
+    w_max: 2.5
+    a_max: 1.5                # m/s^2 pe axa; rampa rotilor (300 RPM/s) ~ 1.6 m/s^2
+    alpha_max: 4.0
+    log_file: ''

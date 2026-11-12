@@ -1,323 +1,299 @@
 #!/usr/bin/env python3
-"""NMPC pentru sasiu mecanum, bucla exterioara a controlului in cascada.
+"""MPC pe Jetson pentru Strafer: la fiecare Ts calculeaza traseul pe orizontul urmator si
+il trimite ESP32-ului ca plan (prin esp32_bridge).
 
-Ce s-a schimbat fata de versiunea diferentiala
-----------------------------------------------
-Vechiul model avea intrari la nivel de FORTA si o dinamica de tip dublu
-integrator, pentru ca MPC-ul comanda direct puterea motoarelor:
+    /odom (de la esp32_bridge) --> MPC (QP, mpc_core.py) --> /mpc/plan --> ESP32
+                                                         --> /mpc/predicted, /mpc/ref (RViz)
 
-    v1' = (u1 + u2) cos(th)      u in [-2.6, 2.6], doua motoare cuplate
-    w'  = alfa*u1 - beta*u2
+ESP32 urmareste planul la 200 Hz, cu corectia PD dupa Pinpoint. MPC-ul se ocupa de ce nu
+poate face ESP32: se uita inainte pe orizont (2 s), respecta limitele rotilor, ale
+vitezei si ale accelerarii, si aduce robotul pe referinta dupa o abatere.
 
-Acum ESP32-ul inchide o bucla PID de viteza pe fiecare roata, deci planta
-vazuta de MPC nu mai e la nivel de forta, ci de VITEZA. Intrarile devin
-comenzi de twist, iar dinamica se reduce la cinematica plus intarzierea buclei
-interioare:
+Punctul de plecare al fiecarui plan (init_from_plan): starea prezisa de planul anterior
+la momentul de acum, nu starea masurata. Corectia abaterilor mici o face ESP32-ul (azi:
+0.4 cm pe elipsa); daca MPC-ul ar porni din masurare, eroarea ESP32-ului ar deveni la
+fiecare pas noul punct de plecare si ar ramane necorectata (in simulare: 1.5 cm in loc
+de 0.2 cm). Daca robotul e mai departe de plan decat reset_pos / reset_h, MPC-ul
+porneste din masurare.
 
-    x'  = vx cos(th) - vy sin(th)
-    y'  = vx sin(th) + vy cos(th)
-    th' = wz
-    vx' = (vx_cmd - vx) / tau_v      <- lag de ordinul 1 al PID-ului de viteza
-    vy' = (vy_cmd - vy) / tau_v
-    wz' = (wz_cmd - wz) / tau_w
-
-Sasiul e holonom, deci vy e o intrare independenta - directia de deplasare nu
-mai e legata de orientare. Asta inseamna si ca traiectoria de referinta veche
-NU mai e valida: fusese generata pentru un model nonholonom, unde theta era
-determinat de directia vitezei.
-
-De ce 3 variabile de decizie si nu 4
--------------------------------------
-Mecanum are 4 roti pentru 3 grade de libertate. Daca ai lua vitezele rotilor ca
-variabile de decizie, solverul ar avea la dispozitie o directie in plus in
-spatiul nul - una care corespunde patinarii rolelor una impotriva alteia. Ar
-gasi solutii care arata bine in cost, dar pe care sasiul nu le poate executa.
-Asa ca optimizam twist-ul (3 variabile) si impunem limitele rotilor ca 4
-constrangeri liniare prin cinematica inversa.
+Siguranta: daca ESP32 iese din stream (abatere, Pinpoint, timeout, cablu), MPC-ul se
+opreste si nu mai trimite nimic: altfel puntea ar reintra in stream si robotul ar sari
+spre locul unde ar fi trebuit sa fie pe traseu. Pentru o rulare noua se reporneste nodul.
 """
 
 import math
-import os
-import threading
 import time
 
-import casadi as cas
 import numpy as np
 import rclpy
-from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import Pose, Twist
-from nav_msgs.msg import Odometry
+from builtin_interfaces.msg import Duration
+from geometry_msgs.msg import PoseStamped, Quaternion, Transform, Twist
+from nav_msgs.msg import Odometry, Path
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from scipy.io import loadmat
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from std_msgs.msg import String
+from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
-from robot_core.mecanum import MecanumKinematics
+from mpc_controller.mpc_core import MpcQP, PlacedRef, make_reference, wrap_pi
 
 
-class MecanumNMPC(Node):
+def yaw_q(yaw):
+    q = Quaternion()
+    q.z = math.sin(yaw * 0.5)
+    q.w = math.cos(yaw * 0.5)
+    return q
+
+
+def stamp_s(st):
+    return st.sec + st.nanosec * 1e-9
+
+
+def to_stamp(t):
+    sec = int(math.floor(t))
+    return rclpy.time.Time(seconds=sec, nanoseconds=int((t - sec) * 1e9)).to_msg()
+
+
+class MpcNode(Node):
 
     def __init__(self):
         super().__init__('mpc_node')
+        d = self.declare_parameter
+        d('Ts', 0.1)
+        d('N', 20)                    # orizontul: N * Ts = 2 s
+        d('n_send', 10)               # cate puncte merg la ESP32 (max 10)
+        d('solver', 'qpoases')        # sau 'osqp'
+        # Referinta, ca la comenzile din firmware: elipsa a b ture mod | cerc r ture mod |
+        # linie dx dy du | tine. Lungimi in cm, unghiuri in grade; v cm/s, acc cm/s^2.
+        d('traj', 'elipsa')
+        d('traj_args', [60.0, 35.0, 1.0, 0.0])
+        d('v', 30.0)
+        d('acc', 60.0)
+        d('start_delay', 1.0)         # s de stat pe loc inainte de traseu
+        d('settle', 1.5)              # s de tinut capatul dupa traseu, apoi gata
+        d('init_from_plan', True)
+        d('reset_pos', 0.05)          # m
+        d('reset_h', 0.15)            # rad
+        d('odom_timeout', 0.3)        # s
+        # Ponderi [x, y, unghi]
+        d('q_pos', [40.0, 40.0, 10.0])
+        d('q_vel', [1.0, 1.0, 0.3])
+        d('r_acc', [0.05, 0.05, 0.01])
+        d('r_jerk', [0.2, 0.2, 0.05])
+        d('terminal', 5.0)
+        # Limite. rpm_max: la 60 % putere (MAX_POWER din firmware) roata ajunge pe la
+        # 217 RPM; raman ~27 RPM pentru corectia PD de pe ESP32 (10 cm/s si 15 grd/s).
+        d('rpm_max', 190.0)
+        d('v_max', 0.6)               # m/s pe axa, cadrul terenului
+        d('w_max', 2.5)               # rad/s
+        d('a_max', 1.5)               # m/s^2 pe axa (rampa rotilor ~1.6)
+        d('alpha_max', 4.0)           # rad/s^2
+        d('log_file', '')
 
-        # ---------------- Parametri ----------------
-        self.declare_parameter('Ts', 0.1)
-        self.declare_parameter('N', 10)
-        self.declare_parameter('wheel_radius', 0.048)
-        self.declare_parameter('lx', 0.10)
-        self.declare_parameter('ly', 0.10)
-        self.declare_parameter('wheel_speed_max', 32.6)
-        self.declare_parameter('tau_v', 0.15)   # DE MASURAT, vezi README
-        self.declare_parameter('tau_w', 0.15)
-        self.declare_parameter('trajectory_file', '')
-        self.declare_parameter('max_solve_time', 0.0)  # 0 = 80% din Ts
-        self.declare_parameter('Q', [200.0, 200.0, 400.0, 5.0, 5.0, 5.0])
-        self.declare_parameter('R', [1.0, 1.0, 1.0])
-        self.declare_parameter('P_scale', 5.0)
+        g = lambda n: self.get_parameter(n).value
+        self.Ts, self.N = float(g('Ts')), int(g('N'))
+        self.n_send = min(int(g('n_send')), 10, self.N + 1)
+        self.mpc = MpcQP(N=self.N, dt=self.Ts, q_pos=g('q_pos'), q_vel=g('q_vel'),
+                         r_acc=g('r_acc'), r_jerk=g('r_jerk'), terminal=float(g('terminal')),
+                         rpm_max=float(g('rpm_max')), v_max=float(g('v_max')),
+                         w_max=float(g('w_max')), a_max=float(g('a_max')),
+                         alpha_max=float(g('alpha_max')), solver=g('solver'))
+        args = list(g('traj_args'))
+        self.ref_shape = make_reference(g('traj'), args, float(g('v')), float(g('acc')))
+        self.start_delay, self.settle = float(g('start_delay')), float(g('settle'))
+        self.init_from_plan = bool(g('init_from_plan'))
+        self.reset_pos, self.reset_h = float(g('reset_pos')), float(g('reset_h'))
+        self.odom_timeout = float(g('odom_timeout'))
 
-        p = self.get_parameter
-        self.Ts = float(p('Ts').value)
-        self.N = int(p('N').value)
-        self.tau_v = float(p('tau_v').value)
-        self.tau_w = float(p('tau_w').value)
-        self.wheel_speed_max = float(p('wheel_speed_max').value)
-        self.kin = MecanumKinematics(
-            p('wheel_radius').value, p('lx').value, p('ly').value
-        )
+        self.odom = None              # (t, x, y, h_cont, vx, vy, w) cadrul terenului
+        self.h_cont = None
+        self.ref = None
+        self.t_start = None
+        self.plan = None              # (t0, traiectoria (N+1) x 6)
+        self.state = 'astept'         # astept -> merg -> gata | oprit
+        self.solve_ms = []
+        self.resets = 0
+        self.esp_status = None
+        self.done_at = None           # dupa gata / oprit nodul se inchide (si launch-ul)
 
-        self.nx, self.nu = 6, 3
+        self.log = None
+        if g('log_file'):
+            self.log = open(g('log_file'), 'w')
+            self.log.write('t,tau,mx,my,mh,x0,y0,h0,rx,ry,rh,px,py,ph,pvx,pvy,pw,'
+                           'solve_ms,used,rpm,reset\n')
 
-        max_solve = float(p('max_solve_time').value) or 0.8 * self.Ts
-        self.max_solve_time = max_solve
+        latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.plan_pub = self.create_publisher(MultiDOFJointTrajectory, '/mpc/plan', 10)
+        self.path_pub = self.create_publisher(Path, '/mpc/predicted', 10)
+        self.ref_pub = self.create_publisher(PoseStamped, '/mpc/ref', 10)
+        self.status_pub = self.create_publisher(String, '/mpc/status', latched)
+        self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
+        self.create_subscription(String, '/esp32/status', self.cb_esp_status, latched)
+        self.timer = self.create_timer(self.Ts, self.step)
 
-        self.load_reference()
-        self.build_dynamics()
-        self.build_opti()
-
-        # ---------------- Stare ----------------
-        self.lock = threading.Lock()
-        self.state = None
-        self.ref_index = 0
-        self.u_warm = np.zeros((self.nu, self.N))
-        self.x_warm = np.zeros((self.nx, self.N))
-        self.overruns = 0
-
-        # ---------------- ROS ----------------
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
-        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
-        self.curr_pose_pub = self.create_publisher(Pose, '/curr_pose', 10)
-        self.ref_pose_pub = self.create_publisher(Pose, '/ref_pose', 10)
-
-        self.timer = self.create_timer(self.Ts, self.control_loop)
         self.get_logger().info(
-            f"NMPC mecanum pornit: Ts={self.Ts}s, N={self.N}, "
-            f"{(self.nx + self.nu) * self.N} variabile de decizie"
-        )
+            'MPC: Ts %.2f s, N %d (%.1f s), %d variabile, solver %s; traseu %s %s, %.0f cm/s, %.1f s'
+            % (self.Ts, self.N, self.N * self.Ts, 3 * self.N, g('solver'), g('traj'), args,
+               float(g('v')), self.ref_shape.T))
+        self.set_status('astept')
 
     # ------------------------------------------------------------------
-    def load_reference(self):
-        traj = self.get_parameter('trajectory_file').value
-        if not traj:
-            traj = os.path.join(
-                get_package_share_directory('mpc_controller'),
-                'data', 'Trajectory_data_8.mat',
-            )
-        data = loadmat(traj)
-        self.ref = data['x_aux'][:, 1:]
-        self.steps = self.ref.shape[1]
+    def set_status(self, s):
+        self.state = s.split(',')[0]
+        self.status_pub.publish(String(data=s))
 
-        mat_ts = float(data['Ts']) if 'Ts' in data else None
-        if mat_ts is not None and abs(mat_ts - self.Ts) > 1e-9:
-            self.get_logger().warn(
-                f"Traiectoria a fost generata cu Ts={mat_ts}s, dar MPC-ul ruleaza "
-                f"la Ts={self.Ts}s. Reesantioneaza referinta, altfel robotul o va "
-                f"parcurge de {mat_ts / self.Ts:.1f}x mai repede decat s-a intentionat."
-            )
-        self.get_logger().warn(
-            "Referinta incarcata a fost generata pentru sasiul DIFERENTIAL vechi, "
-            "unde theta era legat de directia vitezei. Pe mecanum orientarea e un "
-            "grad de libertate independent - regenereaza traiectoria pentru modelul "
-            "holonom inainte sa te astepti la o urmarire buna."
-        )
+    def cb_esp_status(self, msg):
+        self.esp_status = msg.data
+        if msg.data.startswith('stop') and self.state == 'merg':
+            self.get_logger().error('ESP32 a iesit din stream (%s): MPC oprit. '
+                                    'Reporneste nodul pentru o rulare noua.' % msg.data)
+            self.finish('oprit,' + msg.data)
+
+    def cb_odom(self, msg):
+        h = 2.0 * math.atan2(msg.pose.pose.orientation.z, msg.pose.pose.orientation.w)
+        h = wrap_pi(h)
+        self.h_cont = h if self.h_cont is None else self.h_cont + wrap_pi(h - self.h_cont)
+        tw = msg.twist.twist
+        c, s = math.cos(h), math.sin(h)
+        self.odom = (stamp_s(msg.header.stamp), msg.pose.pose.position.x, msg.pose.pose.position.y,
+                     self.h_cont, c * tw.linear.x - s * tw.linear.y,
+                     s * tw.linear.x + c * tw.linear.y, tw.angular.z)
 
     # ------------------------------------------------------------------
-    def build_dynamics(self):
-        x, y, th = cas.MX.sym('x'), cas.MX.sym('y'), cas.MX.sym('th')
-        vx, vy, wz = cas.MX.sym('vx'), cas.MX.sym('vy'), cas.MX.sym('wz')
-        ux, uy, uw = cas.MX.sym('ux'), cas.MX.sym('uy'), cas.MX.sym('uw')
+    def plan_at(self, t):
+        """Starea din planul anterior la momentul t (interpolare liniara)."""
+        t0, traj = self.plan
+        u = (t - t0) / self.Ts
+        if u < 0 or u > self.N:
+            return None
+        k = min(int(u), self.N - 1)
+        a = u - k
+        return traj[k] + a * (traj[k + 1] - traj[k])
 
-        state = cas.vertcat(x, y, th, vx, vy, wz)
-        ctrl = cas.vertcat(ux, uy, uw)
+    def step(self):
+        if self.state in ('gata', 'oprit'):
+            return
+        if self.odom is None:
+            return
+        now = time.time()
+        od = self.odom
+        if now - od[0] > self.odom_timeout:
+            if self.state == 'merg':
+                self.get_logger().warn('/odom vechi de %.0f ms: nu trimit plan' % ((now - od[0]) * 1e3),
+                                       throttle_duration_sec=1.0)
+            return
+        if self.esp_status is not None and not self.esp_status.startswith('stream'):
+            return    # ESP32 inca nu e in stream (puntea reintra singura la pornire)
 
-        dyn = cas.vertcat(
-            vx * cas.cos(th) - vy * cas.sin(th),
-            vx * cas.sin(th) + vy * cas.cos(th),
-            wz,
-            (ux - vx) / self.tau_v,
-            (uy - vy) / self.tau_v,
-            (uw - wz) / self.tau_w,
-        )
-
-        ode = {'x': state, 'p': ctrl, 'ode': dyn}
-        self.F = cas.integrator('F', 'rk', ode, 0, self.Ts)
-
-    # ------------------------------------------------------------------
-    def build_opti(self):
-        N, nx, nu = self.N, self.nx, self.nu
-        opti = cas.Opti()
-
-        x_v = opti.variable(nx, N)
-        u_v = opti.variable(nu, N)
-        x_ref = opti.parameter(nx, N)
-        x0 = opti.parameter(nx, 1)
-
-        Q = np.diag(self.get_parameter('Q').value)
-        R = np.diag(self.get_parameter('R').value)
-        P = float(self.get_parameter('P_scale').value) * Q
-
-        obj = 0
-        for i in range(N - 1):
-            e = x_v[:, i] - x_ref[:, i]
-            obj += e.T @ Q @ e
-            du = u_v[:, i + 1] - u_v[:, i]
-            obj += du.T @ R @ du
-        e_N = x_v[:, -1] - x_ref[:, -1]
-        obj += e_N.T @ P @ e_N
-        opti.minimize(obj)
-
-        # Dinamica
-        opti.subject_to(x_v[:, 0] == self.F(x0=x0, p=u_v[:, 0])['xf'])
-        for i in range(1, N):
-            opti.subject_to(x_v[:, i] == self.F(x0=x_v[:, i - 1], p=u_v[:, i])['xf'])
-
-        # Limitele rotilor, ca 4 constrangeri liniare pe twist. NU se pun
-        # margini separate pe vx/vy/wz: o combinatie de inainte + strafe +
-        # rotatie satureaza o roata mult inainte ca oricare componenta luata
-        # separat sa-si atinga maximul.
-        M = cas.DM(self.kin.M)
-        for i in range(N):
-            w_i = M @ u_v[:, i]
-            opti.subject_to(opti.bounded(-self.wheel_speed_max, w_i, self.wheel_speed_max))
-
-        opti.solver('ipopt', {'expand': True}, {
-            'print_level': 0,
-            'sb': 'yes',
-            'max_iter': 60,
-            'max_cpu_time': self.max_solve_time,
-            'warm_start_init_point': 'yes',
-            'tol': 1e-4,
-            'acceptable_tol': 1e-3,
-        })
-
-        self.opti, self.x_v, self.u_v = opti, x_v, u_v
-        self.x_ref, self.x0 = x_ref, x0
-
-    # ------------------------------------------------------------------
-    def cb_odom(self, msg: Odometry):
-        q = msg.pose.pose.orientation
-        yaw = math.atan2(
-            2.0 * (q.w * q.z + q.x * q.y),
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-        )
-        with self.lock:
-            self.state = np.array([
-                msg.pose.pose.position.x,
-                msg.pose.pose.position.y,
-                yaw,
-                msg.twist.twist.linear.x,
-                msg.twist.twist.linear.y,
-                msg.twist.twist.angular.z,
-            ])
-
-    # ------------------------------------------------------------------
-    def send_twist(self, vx=0.0, vy=0.0, wz=0.0):
-        cmd = Twist()
-        cmd.linear.x = float(vx)
-        cmd.linear.y = float(vy)
-        cmd.angular.z = float(wz)
-        self.cmd_pub.publish(cmd)
-
-    # ------------------------------------------------------------------
-    def control_loop(self):
-        with self.lock:
-            state = None if self.state is None else self.state.copy()
-
-        if state is None:
+        t_meas = od[0]
+        meas = np.array(od[1:])
+        if self.ref is None:
+            self.ref = PlacedRef(self.ref_shape, meas[0], meas[1], meas[2])
+            self.t_start = t_meas + self.start_delay
+            self.set_status('merg')
+            self.get_logger().info('Start de la (%.3f, %.3f, %.1f grd), traseul porneste in %.1f s'
+                                   % (meas[0], meas[1], math.degrees(meas[2]), self.start_delay))
+        tau = t_meas - self.t_start
+        if tau > self.ref.T + self.settle:
+            self.finish('gata')
             return
 
-        if self.ref_index + self.N >= self.steps:
-            self.get_logger().info("Referinta terminata")
-            self.send_twist()
+        x0, reset = meas, 1
+        if self.init_from_plan and self.plan is not None:
+            pred = self.plan_at(t_meas)
+            if pred is not None and math.hypot(pred[0] - meas[0], pred[1] - meas[1]) < self.reset_pos \
+                    and abs(pred[2] - meas[2]) < self.reset_h:
+                x0, reset = pred, 0
+        if reset and self.plan is not None:
+            self.resets += 1
+            self.mpc.reset()
+
+        blk = self.ref.block(tau, self.N, self.Ts)
+        t0 = time.perf_counter()
+        traj, _, info = self.mpc.solve(x0, blk)
+        ms = (time.perf_counter() - t0) * 1e3
+        self.solve_ms.append(ms)
+        if traj is None:
+            self.get_logger().error('QP esuat: nu trimit plan (ESP32 se opreste dupa 300 ms)')
+            self.plan = None
             return
+        if ms > 0.8 * self.Ts * 1e3:
+            self.get_logger().warn('Rezolvarea a durat %.0f ms (Ts %.0f ms)' % (ms, self.Ts * 1e3))
+        self.plan = (t_meas, traj)
+        self.publish_plan(t_meas, traj)
+        self.publish_debug(t_meas, traj, blk)
 
-        x0_val = state.reshape(self.nx, 1)
-        ref_block = self.ref[:, self.ref_index:self.ref_index + self.N]
-
-        try:
-            self.opti.set_initial(self.u_v, self.u_warm)
-            self.opti.set_initial(self.x_v, self.x_warm)
-            self.opti.set_value(self.x0, x0_val)
-            self.opti.set_value(self.x_ref, ref_block)
-
-            t0 = time.perf_counter()
-            sol = self.opti.solve()
-            dt = time.perf_counter() - t0
-
-            u_full = sol.value(self.u_v)
-            u = u_full[:, 0]
-            self.send_twist(*u)
-            self.ref_index += 1
-
-            # Shift warm start: solutia de la pasul k e o prezicere foarte buna
-            # pentru pasul k+1, decalata cu o pozitie. Conteaza mult mai mult
-            # acum decat inainte, pentru ca N e mai mare.
-            self.u_warm = np.roll(u_full, -1, axis=1)
-            self.u_warm[:, -1] = u_full[:, -1]
-            x_full = sol.value(self.x_v)
-            self.x_warm = np.roll(x_full, -1, axis=1)
-            self.x_warm[:, -1] = x_full[:, -1]
-
-            if dt > self.Ts:
-                self.overruns += 1
-                self.get_logger().warn(
-                    f"Solve-ul a durat {dt * 1000:.0f} ms > Ts={self.Ts * 1000:.0f} ms "
-                    f"(depasirea nr. {self.overruns}). Micsoreaza N sau mareste Ts."
-                )
-            else:
-                self.get_logger().debug(f"solve {dt * 1000:.1f} ms, pas {self.ref_index}")
-
-            self.publish_debug(state, ref_block)
-
-        except Exception as exc:
-            # Un solve esuat NU trebuie sa lase ultima comanda activa - inertia
-            # ar duce robotul mai departe orbeste.
-            self.get_logger().error(f"NMPC a esuat: {exc}")
-            self.send_twist()
+        if self.log:
+            p = traj[1]
+            self.log.write('%.4f,%.3f,%s,%s,%s,%s,%.2f,%s,%.0f,%d\n' % (
+                t_meas, tau, ','.join('%.5f' % v for v in meas[:3]),
+                ','.join('%.5f' % v for v in x0[:3]), ','.join('%.5f' % v for v in blk[0, :3]),
+                ','.join('%.5f' % v for v in p), ms, info['used'], info.get('rpm_max', 0), reset))
 
     # ------------------------------------------------------------------
-    def publish_debug(self, state, ref_block):
-        curr = Pose()
-        curr.position.x = float(state[0])
-        curr.position.y = float(state[1])
-        curr.orientation.z = math.sin(state[2] / 2.0)
-        curr.orientation.w = math.cos(state[2] / 2.0)
-        self.curr_pose_pub.publish(curr)
+    def publish_plan(self, t0, traj):
+        msg = MultiDOFJointTrajectory()
+        msg.header.stamp = to_stamp(t0)
+        msg.header.frame_id = 'odom'
+        msg.joint_names = ['base_link']
+        for k in range(self.n_send):
+            x, y, h, vx, vy, w = traj[k]
+            pt = MultiDOFJointTrajectoryPoint()
+            tr = Transform()
+            tr.translation.x, tr.translation.y = float(x), float(y)
+            tr.rotation = yaw_q(h)
+            tw = Twist()
+            tw.linear.x, tw.linear.y, tw.angular.z = float(vx), float(vy), float(w)
+            pt.transforms.append(tr)
+            pt.velocities.append(tw)
+            pt.accelerations.append(Twist())
+            tk = k * self.Ts
+            pt.time_from_start = Duration(sec=int(tk), nanosec=int(round((tk - int(tk)) * 1e9)))
+            msg.points.append(pt)
+        self.plan_pub.publish(msg)
 
-        ref = Pose()
-        ref.position.x = float(ref_block[0, 0])
-        ref.position.y = float(ref_block[1, 0])
-        ref.orientation.z = math.sin(float(ref_block[2, 0]) / 2.0)
-        ref.orientation.w = math.cos(float(ref_block[2, 0]) / 2.0)
-        self.ref_pose_pub.publish(ref)
+    def publish_debug(self, t0, traj, blk):
+        path = Path()
+        path.header.stamp = to_stamp(t0)
+        path.header.frame_id = 'odom'
+        for k, row in enumerate(traj):
+            ps = PoseStamped()
+            ps.header.frame_id = 'odom'
+            ps.header.stamp = to_stamp(t0 + k * self.Ts)
+            ps.pose.position.x, ps.pose.position.y = float(row[0]), float(row[1])
+            ps.pose.orientation = yaw_q(row[2])
+            path.poses.append(ps)
+        self.path_pub.publish(path)
+        r = PoseStamped()
+        r.header = path.header
+        r.pose.position.x, r.pose.position.y = float(blk[0, 0]), float(blk[0, 1])
+        r.pose.orientation = yaw_q(blk[0, 2])
+        self.ref_pub.publish(r)
+
+    def finish(self, why):
+        if self.state in ('gata', 'oprit'):
+            return
+        self.set_status(why)
+        if self.solve_ms:
+            s = np.array(self.solve_ms)
+            self.get_logger().info('MPC %s: %d planuri, rezolvare mediana %.1f ms, max %.1f ms, '
+                                   'porniri din masurare %d' % (why, len(s), np.median(s), s.max(), self.resets))
+        if self.log:
+            self.log.flush()
+        self.done_at = time.time() + 1.0
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = MecanumNMPC()
+    node = MpcNode()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        while rclpy.ok() and (node.done_at is None or time.time() < node.done_at):
+            rclpy.spin_once(node, timeout_sec=0.05)
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.send_twist()
+        if node.log:
+            node.log.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

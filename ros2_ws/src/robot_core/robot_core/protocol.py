@@ -1,75 +1,63 @@
-"""Protocol serial Jetson <-> ESP32.
+"""Protocolul serial Jetson <-> ESP32 pentru basic_for200hz.ino, modul stream.
 
-Framing: COBS + CRC16-CCITT, delimitat cu 0x00.
+Sursa de adevar e comentariul "Modul stream" din basic_for200hz.ino. Fisierul
+merge si cu Python 3.6 (scripturile de test de pe host), si in containerul ROS2.
 
-De ce COBS si nu un header magic: COBS garanteaza ca octetul 0x00 nu apare
-niciodata in interiorul unui cadru, deci resincronizarea dupa un octet pierdut
-e imediata si fara ambiguitate - cauti pur si simplu urmatorul zero. Cu un
-header de tip 0xAA55 exista mereu sansa ca secventa sa apara in date si sa
-declanseze un cadru fals.
+Cadre: COBS + CRC16-CCITT (poly 0x1021, init 0xFFFF), CRC-ul little endian la
+sfarsitul payload-ului, fiecare cadru terminat cu 0x00. Toate campurile little
+endian. Unitati SI, cadrul terenului (odom): x inainte, y la stanga, unghi antiorar.
 
-Toate campurile sunt little-endian (si ESP32 si aarch64 sunt LE, deci nu se
-face nicio conversie).
+    Jetson -> ESP32  PLAN (0x10), la 10-20 Hz
+        u8 tip, u16 seq, u8 flags (bit0 = corectia PD pe ESP32, varianta B),
+        u32 t0 (us, ceasul ESP32: momentul punctului 0), u16 dt_ms, u8 n (1..10),
+        n x 6 f32: x, y [m], h [rad, continuu], vx, vy [m/s], w [rad/s]
+    Jetson -> ESP32  STOP (0x12): stop si iesire din stream
+    ESP32 -> Jetson  TELE (0x11), 50 Hz, la fiecare citire Pinpoint
+        u8 tip, u16 seq (ultimul plan primit), u16 stare, u32 t_poz [us],
+        u32 t_trimis [us], 3 f32 pozitia (m, m, rad in -pi..pi),
+        3 f32 viteza (m/s, rad/s), 4 f32 turatii M1..M4 [RPM],
+        3 f32 tinta urmarita acum (m, m, rad), u16 cadre gresite
 
-    Jetson -> ESP32   CMD, 21 octeti
-        u8   msg_type = 0x01
-        u16  seq
-        u8   flags          bit0 = enable, bit1 = reset_odom
-        f32  wheel_sp[4]    rad/s, ordinea FL, FR, RL, RR
-        u8   reserved
-
-    ESP32 -> Jetson   TELEMETRY, 51 octeti
-        u8   msg_type = 0x02
-        u16  seq            oglindeste ultimul seq primit (masoara latenta)
-        u16  status         campuri de biti, vezi STATUS_*
-        u32  t_us           ceasul ESP32 la momentul esantionarii
-        f32  pose[3]        x [m], y [m], theta [rad] de la Pinpoint
-        f32  twist[3]       vx, vy [m/s], wz [rad/s] de la Pinpoint
-        f32  wheel_meas[4]  rad/s masurat de encodere
-        u16  pinpoint_loop  timpul de bucla al Pinpoint-ului, in us
+Inainte de stream si dupa iesire, ESP32-ul vorbeste text (linii terminate cu \\n).
+FrameReader le separa: produce ('frame', payload) si ('text', linie).
 """
 
 import struct
 
-MSG_CMD = 0x01
-MSG_TELEMETRY = 0x02
+MSG_PLAN = 0x10
+MSG_TELE = 0x11
+MSG_STOP = 0x12
 
-CMD_STRUCT = struct.Struct('<BHB4fB')
-TELEMETRY_STRUCT = struct.Struct('<BHHI3f3f4fH')
+FLAG_FB = 0x01            # varianta B: ESP32 corecteaza dupa Pinpoint, la 200 Hz
 
-FLAG_ENABLE = 1 << 0
-FLAG_RESET_ODOM = 1 << 1
+ST_STREAM = 0x01
+ST_FB = 0x02
+ST_POSE_OK = 0x04
+ST_PLAN = 0x08
+ST_HOLD = 0x10
 
-STATUS_ARMED = 1 << 0
-STATUS_WATCHDOG_TRIP = 1 << 1
-STATUS_PINPOINT_OK = 1 << 2
-STATUS_PINPOINT_CALIBRATING = 1 << 3
-STATUS_POD_X_MISSING = 1 << 4
-STATUS_POD_Y_MISSING = 1 << 5
-STATUS_MOTOR_FAULT = 1 << 6
-STATUS_PID_SATURATED = 1 << 7
+MAX_PLAN = 10
 
-STATUS_NAMES = {
-    STATUS_ARMED: 'armat',
-    STATUS_WATCHDOG_TRIP: 'WATCHDOG DECLANSAT',
-    STATUS_PINPOINT_OK: 'pinpoint ok',
-    STATUS_PINPOINT_CALIBRATING: 'pinpoint se calibreaza',
-    STATUS_POD_X_MISSING: 'POD X LIPSA',
-    STATUS_POD_Y_MISSING: 'POD Y LIPSA',
-    STATUS_MOTOR_FAULT: 'DEFECT MOTOR',
-    STATUS_PID_SATURATED: 'pid saturat',
-}
+PLAN_HEAD = struct.Struct('<BHBIHB')
+PLAN_POINT = struct.Struct('<6f')
+TELE_STRUCT = struct.Struct('<BHHII3f3f4f3fH')   # 67 octeti
+
+STATUS_NAMES = (
+    (ST_STREAM, 'stream'),
+    (ST_FB, 'corectie PD'),
+    (ST_POSE_OK, 'pinpoint ok'),
+    (ST_PLAN, 'are plan'),
+    (ST_HOLD, 'tine capatul'),
+)
 
 
-def describe_status(status: int) -> str:
-    active = [name for bit, name in STATUS_NAMES.items() if status & bit]
-    return ', '.join(active) if active else 'inactiv'
+def describe_status(status):
+    names = [name for bit, name in STATUS_NAMES if status & bit]
+    return ', '.join(names) if names else '-'
 
 
 # ---------------------------------------------------------------------------
-# CRC16-CCITT (poly 0x1021, init 0xFFFF)
-# ---------------------------------------------------------------------------
-def crc16(data: bytes) -> int:
+def crc16(data):
     crc = 0xFFFF
     for byte in data:
         crc ^= byte << 8
@@ -78,13 +66,9 @@ def crc16(data: bytes) -> int:
     return crc
 
 
-# ---------------------------------------------------------------------------
-# COBS
-# ---------------------------------------------------------------------------
-def cobs_encode(data: bytes) -> bytes:
-    out = bytearray()
+def cobs_encode(data):
+    out = bytearray([0])
     code_idx = 0
-    out.append(0)
     code = 1
     for byte in data:
         if byte == 0:
@@ -104,18 +88,17 @@ def cobs_encode(data: bytes) -> bytes:
     return bytes(out)
 
 
-def cobs_decode(data: bytes) -> bytes:
+def cobs_decode(data):
     out = bytearray()
-    i = 0
-    n = len(data)
+    i, n = 0, len(data)
     while i < n:
         code = data[i]
         if code == 0:
-            raise ValueError("octet de cod zero in cadrul COBS")
+            raise ValueError('octet de cod zero in cadrul COBS')
         i += 1
         end = i + code - 1
         if end > n:
-            raise ValueError("cadru COBS trunchiat")
+            raise ValueError('cadru COBS trunchiat')
         out.extend(data[i:end])
         i = end
         if code != 0xFF and i < n:
@@ -123,78 +106,119 @@ def cobs_decode(data: bytes) -> bytes:
     return bytes(out)
 
 
-# ---------------------------------------------------------------------------
-def encode_frame(payload: bytes) -> bytes:
-    """payload -> cadru gata de trimis (COBS + CRC, terminat cu 0x00)."""
-    body = payload + struct.pack('<H', crc16(payload))
-    return cobs_encode(body) + b'\x00'
+def encode_frame(payload):
+    return cobs_encode(payload + struct.pack('<H', crc16(payload))) + b'\x00'
 
 
-def decode_frame(frame: bytes) -> bytes:
-    """Cadru brut (fara delimitatorul 0x00) -> payload verificat."""
+def decode_frame(frame):
     body = cobs_decode(frame)
     if len(body) < 3:
-        raise ValueError("cadru prea scurt")
+        raise ValueError('cadru prea scurt')
     payload, received = body[:-2], struct.unpack('<H', body[-2:])[0]
     if crc16(payload) != received:
-        raise ValueError("CRC gresit")
+        raise ValueError('CRC gresit')
     return payload
 
 
 # ---------------------------------------------------------------------------
-def pack_command(seq: int, wheel_setpoints, enable: bool, reset_odom: bool = False) -> bytes:
-    flags = (FLAG_ENABLE if enable else 0) | (FLAG_RESET_ODOM if reset_odom else 0)
-    w = [float(x) for x in wheel_setpoints]
-    if len(w) != 4:
-        raise ValueError("sunt necesare exact 4 setpoint-uri de roata")
-    return encode_frame(CMD_STRUCT.pack(MSG_CMD, seq & 0xFFFF, flags, *w, 0))
+def pack_plan(seq, t0_us, dt, points, fb=True):
+    """points: lista de (x, y, h, vx, vy, w), SI, cadrul terenului."""
+    n = len(points)
+    if not 1 <= n <= MAX_PLAN:
+        raise ValueError('planul are intre 1 si %d puncte' % MAX_PLAN)
+    dt_ms = int(round(dt * 1000))
+    if not 1 <= dt_ms <= 0xFFFF:
+        raise ValueError('dt in afara limitelor')
+    body = PLAN_HEAD.pack(MSG_PLAN, seq & 0xFFFF, FLAG_FB if fb else 0,
+                          int(t0_us) & 0xFFFFFFFF, dt_ms, n)
+    for p in points:
+        body += PLAN_POINT.pack(*[float(v) for v in p])
+    return encode_frame(body)
 
 
-def unpack_telemetry(payload: bytes) -> dict:
-    if len(payload) != TELEMETRY_STRUCT.size:
-        raise ValueError(
-            f"telemetrie de {len(payload)} octeti, se asteptau {TELEMETRY_STRUCT.size}"
-        )
-    fields = TELEMETRY_STRUCT.unpack(payload)
-    if fields[0] != MSG_TELEMETRY:
-        raise ValueError(f"tip de mesaj neasteptat 0x{fields[0]:02x}")
+def pack_stop():
+    return encode_frame(bytes([MSG_STOP]))
+
+
+def unpack_tele(payload):
+    if len(payload) != TELE_STRUCT.size or payload[0] != MSG_TELE:
+        raise ValueError('nu e telemetrie (%d octeti)' % len(payload))
+    f = TELE_STRUCT.unpack(payload)
     return {
-        'seq': fields[1],
-        'status': fields[2],
-        't_us': fields[3],
-        'pose': fields[4:7],          # x, y, theta
-        'twist': fields[7:10],        # vx, vy, wz
-        'wheel_meas': fields[10:14],  # FL, FR, RL, RR
-        'pinpoint_loop_us': fields[14],
+        'seq': f[1],
+        'status': f[2],
+        't_pose_us': f[3],
+        't_send_us': f[4],
+        'pose': f[5:8],          # x, y [m], h [rad]
+        'twist': f[8:11],        # vx, vy [m/s], w [rad/s], cadrul terenului
+        'rpm': f[11:15],         # M1..M4
+        'ref': f[15:18],         # tinta urmarita acum pe ESP32
+        'bad_frames': f[18],
     }
 
 
-class FrameReader:
-    """Acumuleaza octeti si scoate payload-uri complete si verificate."""
+def us_diff(a, b):
+    """a - b pentru marcaje de 32 de biti care se reiau (la ~71 min)."""
+    d = (a - b) & 0xFFFFFFFF
+    return d - (1 << 32) if d & 0x80000000 else d
 
-    def __init__(self, max_frame: int = 512):
+
+class FrameReader(object):
+    """Acumuleaza octeti; produce ('frame', payload) si ('text', linie)."""
+
+    def __init__(self, max_frame=512):
         self._buf = bytearray()
         self._max = max_frame
         self.crc_errors = 0
-        self.dropped = 0
 
-    def feed(self, chunk: bytes):
-        """Consuma octeti bruti; produce fiecare payload valid gasit."""
+    @staticmethod
+    def _is_text(seg):
+        return all(b in (9, 10, 13) or 32 <= b < 127 for b in seg)
+
+    def feed(self, chunk):
         self._buf.extend(chunk)
         while True:
             idx = self._buf.find(0)
             if idx < 0:
-                # Fara delimitator inca. Daca bufferul creste peste limita,
-                # linia e probabil zgomot - arunca, altfel acumulam la infinit.
-                if len(self._buf) > self._max:
-                    self.dropped += len(self._buf)
+                # Text dupa iesirea din stream: nu vine niciun 0x00, deci il scoatem pe linii
+                if b'\n' in self._buf and self._is_text(self._buf):
+                    nl = self._buf.rfind(b'\n')
+                    lines = bytes(self._buf[:nl + 1]).decode('ascii', 'replace').splitlines()
+                    del self._buf[:nl + 1]
+                    for line in lines:
+                        if line.strip():
+                            yield ('text', line.strip())
+                elif len(self._buf) > self._max:
                     self._buf.clear()
                 return
-            frame = bytes(self._buf[:idx])
+            seg = bytes(self._buf[:idx])
             del self._buf[:idx + 1]
-            if not frame:
+            if not seg:
                 continue
-            try:
-                yield decode_frame(frame)
-            except ValueError:
-                self.crc_errors += 1
+            for item in self._segment(seg):
+                yield item
+
+    def _segment(self, seg):
+        try:
+            yield ('frame', decode_frame(seg))
+            return
+        except ValueError:
+            pass
+        # Text lipit de un cadru (de ex. "STREAM,start\r\n" urmat direct de primul
+        # cadru): liniile intregi de la inceput sunt text, restul se incearca drept cadru.
+        p = 0
+        while p < len(seg) and (seg[p] in (9, 10, 13) or 32 <= seg[p] < 127):
+            p += 1
+        nl = len(seg) - 1 if p == len(seg) else seg.rfind(b'\n', 0, p)
+        if nl >= 0:
+            for line in seg[:nl + 1].decode('ascii', 'replace').splitlines():
+                if line.strip():
+                    yield ('text', line.strip())
+            rest = seg[nl + 1:]
+            if rest:
+                try:
+                    yield ('frame', decode_frame(rest))
+                except ValueError:
+                    self.crc_errors += 1
+        else:
+            self.crc_errors += 1
