@@ -4,7 +4,7 @@ import sys, time, math, numpy as np
 sys.path.insert(0, '/root/ros2_ws/src/mpc_controller')
 from mpc_controller.mpc_core import MpcQP, make_reference, PlacedRef, TimeGovernor, path_ahead
 
-D_SAFE = 0.37
+D_SAFE = 0.42
 
 def cylinder(cx, cy, r=0.08, n=24):
     a = np.linspace(0, 2 * math.pi, n, endpoint=False)

@@ -84,7 +84,7 @@ class MpcQP(object):
                  r_acc=(0.05, 0.05, 0.01), r_jerk=(0.2, 0.2, 0.05), terminal=5.0,
                  rpm_max=190.0, v_max=0.6, w_max=2.5, a_max=1.5, alpha_max=4.0,
                  solver='qpoases', n_obs=0, d_safe=0.36, obs_range=0.6,
-                 rho_lin=1.0e5, rho_quad=1.0e6):
+                 rho_lin=1.0e5, rho_quad=1.0e6, rho_prep_lin=50.0, rho_prep_quad=500.0):
         self.N, self.dt = N, dt
         self.rpm_max, self.v_max, self.w_max = rpm_max, v_max, w_max
         self.n_obs, self.d_safe, self.obs_range = int(n_obs), d_safe, obs_range
@@ -96,7 +96,9 @@ class MpcQP(object):
         self.side_hyst = 0.25                    # m: cat de mult mai scurta sa fie cealalta parte
         self.side_mem = []
         self.na = 3 * N                         # acceleratiile
-        n = self.na + (N if self.n_obs > 0 else 0)   # + o variabila de slabire pe pas
+        # + doua variabile de slabire pe pas: s (siguranta, scumpa) si s_prep (pregatirea
+        # ocolirii, ieftina: o preferinta, nu o limita)
+        n = self.na + (N + 1 if self.n_obs > 0 else 0)   # s pe fiecare pas + un s_prep comun
         self.n = n
 
         k = np.arange(1, N + 1)[:, None]
@@ -115,8 +117,10 @@ class MpcQP(object):
         self.wk = wk
 
         H = np.zeros((n, n))
+        self.rho_prep_lin = rho_prep_lin
         if self.n_obs > 0:
-            H[self.na:, self.na:] = 2.0 * rho_quad * np.eye(N)
+            H[self.na:self.na + N, self.na:self.na + N] = 2.0 * rho_quad * np.eye(N)
+            H[self.na + N, self.na + N] = 2.0 * rho_prep_quad
         for j in range(3):
             Hj = 2.0 * (q_pos[j] * self.Gp.T @ (wk[:, None] * self.Gp)
                         + q_vel[j] * self.Gv.T @ (wk[:, None] * self.Gv)
@@ -132,8 +136,12 @@ class MpcQP(object):
             self.lbx[self.na:] = 0.0
             self.ubx[self.na:] = cas.inf
 
-        # Randuri: 4 roti x N, apoi |vx|, |vy|, |w| x N, apoi n_obs x N obstacole
-        self.m = 7 * N + self.n_obs * N
+        # Randuri: 4 roti x K, apoi |vx|, |vy|, |w| x K, apoi n_obs x N obstacole. K = pasii
+        # cu limite: toti din prima secunda, apoi unul din doi (QP mai mic, mai rapid: pe
+        # Jetson, cu obstacole, varfurile de calcul treceau de 100 ms)
+        self.k_lim = [k for k in range(N) if k < 10 or k % 2 == 1 or k == N - 1]
+        K = len(self.k_lim)
+        self.m = 7 * K + self.n_obs * N
         opts = {'printLevel': 'none', 'error_on_fail': False} if solver == 'qpoases' else \
             {'error_on_fail': False, 'osqp': {'verbose': False, 'eps_abs': 1e-5, 'eps_rel': 1e-5,
                                               'polish': True, 'max_iter': 4000}}
@@ -239,7 +247,7 @@ class MpcQP(object):
         sp = np.hypot(V[:, 0], V[:, 1])
         T = np.where(sp[:, None] > 1e-3, V / np.maximum(sp, 1e-9)[:, None], 0.0)   # N x 2
         PERP = np.c_[-T[:, 1], T[:, 0]]
-        rows = [[] for _ in range(N)]                       # (nrm, bound, c)
+        rows = [[] for _ in range(N)]                       # (nrm, bound, c, pregatire?)
         lat_cl = [set() for _ in range(N)]
         # 1) laterale: un semiplan pe tot obstacolul, cat timp traseul trece pe langa el
         #    (fereastra: w_front inaintea obstacolului, w_back dupa el, pe directia de mers)
@@ -263,7 +271,12 @@ class MpcQP(object):
                 # w_front in fata) la toata (ramp 1, obstacolul la d_safe sau mai aproape)
                 full = float(proj[j]) + self.d_safe
                 on_path = float(nrm @ R[k])
-                rows[k].append((nrm, on_path + ramp[k] * (full - on_path), P[j]))
+                if ramp[k] >= 1.0:
+                    rows[k].append((nrm, full, P[j], False))
+                else:
+                    # pregatirea ocolirii: doar o preferinta (slabirea ieftina s_prep), ca sa
+                    # nu concureze cu distanta de siguranta fata de alt obstacol
+                    rows[k].append((nrm, on_path + ramp[k] * (full - on_path), P[j], True))
                 if ramp[k] >= 1.0:
                     # in dreptul obstacolului: doar semiplanul lateral (unul radial l-ar
                     # impinge inapoi). Cu rampa partiala raman si cele radiale: pe o curba
@@ -293,15 +306,17 @@ class MpcQP(object):
                 if math.hypot(*v) < 1e-3:
                     continue
                 nrm = v / math.hypot(*v)
-                rows[k].append((nrm, float(nrm @ c) + self.d_safe, c))
+                rows[k].append((nrm, float(nrm @ c) + self.d_safe, c, False))
                 free_slots -= 1
         free = p0[None, :2] + v0[None, :2] * self.kdt[:, None]
         for k in range(N):
-            for slot, (nrm, bound, c) in enumerate(rows[k][:n_obs]):
+            # cele de siguranta primele (daca nu incap toate in n_obs randuri)
+            rk_sorted = sorted(rows[k], key=lambda r_: r_[3])
+            for slot, (nrm, bound, c, prep) in enumerate(rk_sorted[:n_obs]):
                 r = k * n_obs + slot
                 A[r, 0:N] = nrm[0] * self.Gp[k]
                 A[r, N:2 * N] = nrm[1] * self.Gp[k]
-                A[r, self.na + k] = 1.0
+                A[r, self.na + N if prep else self.na + k] = 1.0
                 lb[r] = bound - nrm @ free[k]
                 self.obs_rows.append((k, c, nrm))
         return A, lb
@@ -336,13 +351,14 @@ class MpcQP(object):
             hs = p0[2] + v0[2] * self.kdt
 
         if self.n_obs > 0:
-            g[self.na:] = self.rho_lin
+            g[self.na:self.na + N] = self.rho_lin
+            g[self.na + N:] = self.rho_prep_lin
         A = np.zeros((self.m, self.n))
         lba = np.zeros(self.m)
         uba = np.zeros(self.m)
         Gv = self.Gv
         r = 0
-        for k in range(N):
+        for k in self.k_lim:
             c, s = math.cos(hs[k]), math.sin(hs[k])
             for wi in range(4):
                 cx = CF * c - SIGN_LAT[wi] * CL * s
@@ -356,7 +372,7 @@ class MpcQP(object):
                 uba[r] = self.rpm_max - const
                 r += 1
         for j, lim in ((0, self.v_max), (1, self.v_max), (2, self.w_max)):
-            for k in range(N):
+            for k in self.k_lim:
                 A[r, j * N:(j + 1) * N] = Gv[k]
                 lba[r] = -lim - v0[j]
                 uba[r] = lim - v0[j]
@@ -390,7 +406,7 @@ class MpcQP(object):
         self.h_pred = np.concatenate([traj[2:, 2], traj[-1:, 2] + traj[-1, 5] * dt])
         self.p_pred = np.vstack([traj[2:, :2], traj[-1:, :2] + traj[-1, 3:5] * dt])
         rpm = max(np.max(np.abs(wheel_rpm(t[3], t[4], t[5], t[2]))) for t in traj)
-        slack = float(np.max(z[self.na:])) if self.n_obs > 0 else 0.0
+        slack = float(np.max(z[self.na:self.na + N])) if self.n_obs > 0 else 0.0
         return traj, acc, {'used': used, 'rpm_max': rpm, 'slack': slack,
                            'n_obs_rows': len(self.obs_rows), 'blocked': self.blocked}
 
@@ -400,7 +416,7 @@ class MpcQP(object):
         z = self.z_prev[:self.na].reshape(3, self.N)
         z = np.concatenate([z[:, 1:], z[:, -1:]], axis=1).ravel()
         if self.n_obs > 0:
-            z = np.concatenate([z, np.zeros(self.N)])
+            z = np.concatenate([z, np.zeros(self.N + 1)])
         return z
 
     def reset(self):
