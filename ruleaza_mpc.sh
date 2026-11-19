@@ -5,7 +5,7 @@
 #   ./ruleaza_mpc.sh linie1 linie '[80.0, 0.0, 0.0]' 30
 #   ./ruleaza_mpc.sh tine1 tine '[0.0]'
 #   LIDAR=1 ./ruleaza_mpc.sh ... -> v2: lidarul, obstacolele in MPC si oprirea de siguranta
-#   VMAX=0.25 ./ruleaza_mpc.sh ... -> limita de viteza a MPC-ului (m/s pe axa; implicit 0.6)
+#   VMAX=0.25 ./ruleaza_mpc.sh ... -> limita de viteza TOTALA a MPC-ului (m/s; implicit 0.6)
 #   RPM=170 ./ruleaza_mpc.sh ...   -> limita rotilor in plan (implicit 190; mai mic = mai mult
 #                                     loc pentru corectia ESP32 in manevre bruste)
 # Logurile: ros2_ws/loguri/NUME_tele.csv (telemetria, ca la stream_test.py), NUME_mpc.csv

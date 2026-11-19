@@ -95,6 +95,8 @@ class MpcNode(Node):
         d('obs_timeout', 0.5)         # s: obstacole mai vechi -> nu mai planific (ESP32 opreste)
         d('max_detour', 0.9)          # m: ocolire mai lata = blocaj, robotul se opreste in fata
         d('governor', True)           # referinta asteapta robotul ramas in urma
+        d('v_lat_max', 0.30)          # m/s, cu obstacole: viteza laterala fata de traseu (ocoliri line)
+        d('a_max_obs', 1.0)           # m/s^2 pe axa, cu obstacole (in loc de a_max)
         d('log_file', '')
 
         g = lambda n: self.get_parameter(n).value
@@ -103,7 +105,9 @@ class MpcNode(Node):
         self.mpc = MpcQP(N=self.N, dt=self.Ts, q_pos=g('q_pos'), q_vel=g('q_vel'),
                          r_acc=g('r_acc'), r_jerk=g('r_jerk'), terminal=float(g('terminal')),
                          rpm_max=float(g('rpm_max')), v_max=float(g('v_max')),
-                         w_max=float(g('w_max')), a_max=float(g('a_max')),
+                         w_max=float(g('w_max')),
+                         a_max=float(g('a_max_obs')) if int(g('n_obs')) > 0 else float(g('a_max')),
+                         v_lat_max=float(g('v_lat_max')) if int(g('n_obs')) > 0 else None,
                          alpha_max=float(g('alpha_max')), solver=g('solver'),
                          n_obs=int(g('n_obs')), d_safe=float(g('d_safe')))
         self.mpc.max_detour = float(g('max_detour'))

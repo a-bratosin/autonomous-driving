@@ -42,7 +42,7 @@ mpc_node:
 
     # Limite
     rpm_max: 190.0            # 60 % putere ~ 217 RPM, minus rezerva pentru corectia ESP32
-    v_max: 0.6
+    v_max: 0.6                # m/s, viteza TOTALA (octogon), nu pe fiecare axa
     w_max: 2.5
     a_max: 1.5                # m/s^2 pe axa; rampa rotilor (300 RPM/s) ~ 1.6 m/s^2
     alpha_max: 4.0
@@ -53,6 +53,8 @@ mpc_node:
     obs_timeout: 0.5
     max_detour: 0.9
     governor: true
+    v_lat_max: 0.30           # m/s, cu obstacole: viteza laterala fata de traseu (ocoliri line)
+    a_max_obs: 1.0            # m/s^2, cu obstacole (in loc de a_max)
     log_file: ''
 
 obstacle_node:

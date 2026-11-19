@@ -84,9 +84,13 @@ class MpcQP(object):
                  r_acc=(0.05, 0.05, 0.01), r_jerk=(0.2, 0.2, 0.05), terminal=5.0,
                  rpm_max=190.0, v_max=0.6, w_max=2.5, a_max=1.5, alpha_max=4.0,
                  solver='qpoases', n_obs=0, d_safe=0.36, obs_range=0.6,
-                 rho_lin=1.0e5, rho_quad=1.0e6, rho_prep_lin=50.0, rho_prep_quad=500.0):
+                 rho_lin=1.0e5, rho_quad=1.0e6, rho_prep_lin=50.0, rho_prep_quad=500.0,
+                 v_lat_max=None):
         self.N, self.dt = N, dt
         self.rpm_max, self.v_max, self.w_max = rpm_max, v_max, w_max
+        # viteza LATERALA fata de directia traseului (dat la o parte, ocoliri): mersul
+        # inainte nu e afectat. None = fara limita separata
+        self.v_lat_max = v_lat_max
         self.n_obs, self.d_safe, self.obs_range = int(n_obs), d_safe, obs_range
         self.rho_lin = rho_lin
         self.w_front = 1.0                       # m: ocolirea incepe cand obstacolul e la atat in fata
@@ -141,7 +145,9 @@ class MpcQP(object):
         # Jetson, cu obstacole, varfurile de calcul treceau de 100 ms)
         self.k_lim = [k for k in range(N) if k < 10 or k % 2 == 1 or k == N - 1]
         K = len(self.k_lim)
-        self.m = 7 * K + self.n_obs * N
+        # viteza: |v| <= v_max ca octogon (4 directii, fiecare cu + si -), plus |w|
+        self.vdirs = [(1.0, 0.0), (0.0, 1.0), (math.sqrt(0.5), math.sqrt(0.5)), (math.sqrt(0.5), -math.sqrt(0.5))]
+        self.m = (4 + len(self.vdirs) + 1 + 1) * K + self.n_obs * N
         opts = {'printLevel': 'none', 'error_on_fail': False} if solver == 'qpoases' else \
             {'error_on_fail': False, 'osqp': {'verbose': False, 'eps_abs': 1e-5, 'eps_rel': 1e-5,
                                               'polish': True, 'max_iter': 4000}}
@@ -371,12 +377,36 @@ class MpcQP(object):
                 lba[r] = -self.rpm_max - const
                 uba[r] = self.rpm_max - const
                 r += 1
-        for j, lim in ((0, self.v_max), (1, self.v_max), (2, self.w_max)):
+        # viteza TOTALA (nu pe fiecare axa): octogonul circumscris cercului de raza v_max
+        # (pe diagonale cel mult 8 % peste). Pe axe separate robotul putea merge cu v_max
+        # inainte si v_max lateral deodata, adica 1.4 v_max: ocoliri prea bruste.
+        for cx, cy in self.vdirs:
             for k in self.k_lim:
-                A[r, j * N:(j + 1) * N] = Gv[k]
-                lba[r] = -lim - v0[j]
-                uba[r] = lim - v0[j]
+                A[r, 0:N] = cx * Gv[k]
+                A[r, N:2 * N] = cy * Gv[k]
+                c0 = cx * v0[0] + cy * v0[1]
+                lba[r] = -self.v_max - c0
+                uba[r] = self.v_max - c0
                 r += 1
+        for k in self.k_lim:
+            A[r, 2 * N:3 * N] = Gv[k]
+            lba[r] = -self.w_max - v0[2]
+            uba[r] = self.w_max - v0[2]
+            r += 1
+        # viteza laterala fata de traseu (perpendiculara pe viteza referintei la pasul k)
+        for k in self.k_lim:
+            vr = ref[k + 1, 3:5]
+            sp = math.hypot(vr[0], vr[1])
+            if self.v_lat_max is None or sp < 1e-3:
+                lba[r], uba[r] = -cas.inf, cas.inf          # rand inactiv
+            else:
+                px, py = -vr[1] / sp, vr[0] / sp
+                A[r, 0:N] = px * Gv[k]
+                A[r, N:2 * N] = py * Gv[k]
+                c0 = px * v0[0] + py * v0[1]
+                lba[r] = -self.v_lat_max - c0
+                uba[r] = self.v_lat_max - c0
+            r += 1
         if self.n_obs > 0:
             Ao, lbo = self._obstacle_rows(p0, v0, ref, obs, path)
             A[r:, :] = Ao
