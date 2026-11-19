@@ -62,6 +62,8 @@ class ObstacleNode(Node):
         d('self_margin', 0.03)       # m in jurul robotului: puncte ignorate (robotul insusi)
         d('safety_horizon', 0.3)     # s
         d('safety_margin', 0.03)     # m
+        d('isolated_radius', 0.05)   # m: un punct cu mai putin de isolated_min vecini la atat
+        d('isolated_min', 2)         # e zgomot si se ignora (si pentru siguranta)
         d('ignore_behind', 0.25)     # m: in spate (opus mersului), mai departe de marginea
                                      # robotului decat atat -> nu merge la MPC (-1 = toate)
         d('odom_frame', 'odom')
@@ -73,6 +75,8 @@ class ObstacleNode(Node):
         self.s_hor, self.s_marg = float(g('safety_horizon')), float(g('safety_margin'))
         self.frame = g('odom_frame')
         self.ignore_behind = float(g('ignore_behind'))
+        self.iso_r, self.iso_n = float(g('isolated_radius')), int(g('isolated_min'))
+        self.n_iso = 0
 
         self.hist = O.PoseHistory()
         self.vel = (0.0, 0.0, 0.0)    # in cadrul terenului
@@ -111,6 +115,9 @@ class ObstacleNode(Node):
                                 min(msg.range_max, self.r_max))
         xy, keep = O.remove_self(xy, self.self_margin)
         idx = idx[keep]
+        xy, keep = O.remove_isolated(xy, self.iso_r, self.iso_n)
+        self.n_iso += int((~keep).sum())
+        idx = idx[keep]
         n_pts = len(xy)
 
         # Siguranta, in cadrul robotului (cu pozitia de acum); vede toate punctele
@@ -145,8 +152,9 @@ class ObstacleNode(Node):
             self.log.write('%.4f,%d,%d,%.3f,%d,%.2f\n' % (stamp_s(msg.header.stamp), n_pts, n_obs,
                                                           dmin, int(hit), ms))
         if self.n_scan % 40 == 0:
-            self.get_logger().info('%d scanari, %d puncte, %d obstacole pentru MPC, %.1f ms/scanare'
-                                   % (self.n_scan, n_pts, n_obs, float(np.median(self.ms[-40:]))))
+            self.get_logger().info('%d scanari, %d puncte, %d obstacole pentru MPC, %.1f ms/scanare, '
+                                   '%d puncte izolate ignorate' % (self.n_scan, n_pts, n_obs,
+                                                                  float(np.median(self.ms[-40:])), self.n_iso))
 
 
 def main(args=None):

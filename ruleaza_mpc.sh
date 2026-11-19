@@ -6,6 +6,8 @@
 #   ./ruleaza_mpc.sh tine1 tine '[0.0]'
 #   LIDAR=1 ./ruleaza_mpc.sh ... -> v2: lidarul, obstacolele in MPC si oprirea de siguranta
 #   VMAX=0.25 ./ruleaza_mpc.sh ... -> limita de viteza a MPC-ului (m/s pe axa; implicit 0.6)
+#   RPM=170 ./ruleaza_mpc.sh ...   -> limita rotilor in plan (implicit 190; mai mic = mai mult
+#                                     loc pentru corectia ESP32 in manevre bruste)
 # Logurile: ros2_ws/loguri/NUME_tele.csv (telemetria, ca la stream_test.py), NUME_mpc.csv
 # si, cu LIDAR=1, NUME_obs.csv.
 set -e
@@ -22,4 +24,4 @@ fi
 exec docker run --rm "${TTY[@]}" --net=host --ipc=host --device "$PORT" "${LIDAR_DEV[@]}" \
     -v "$(pwd)/ros2_ws:/root/ros2_ws" jetson-ros-env bash -c "
 source /opt/ros/humble/setup.bash && source /root/ros2_ws/install/setup.bash &&
-ros2 launch robot_bringup robot.launch.py port:=$PORT run:=$NAME traj:=$TRAJ traj_args:='$ARGS' v:=$V v_max:=${VMAX:-0.6} $LIDAR_ARG"
+ros2 launch robot_bringup robot.launch.py port:=$PORT run:=$NAME traj:=$TRAJ traj_args:='$ARGS' v:=$V v_max:=${VMAX:-0.6} rpm_max:=${RPM:-190.0} $LIDAR_ARG"

@@ -121,3 +121,15 @@ def drop_behind(xy_robot, v_robot, keep=0.25, v_min=0.05):
     half = abs(d[0]) * HALF_L + abs(d[1]) * HALF_W
     behind = along < -(half + keep)
     return ~behind
+
+
+def remove_isolated(xy, radius=0.05, min_neighbors=2):
+    """Scoate punctele izolate (zgomot / reflexii ale lidarului): un obiect real da multe
+    puncte apropiate (1080 de raze pe tura: ~2 mm intre puncte la 30 cm, ~1.7 cm la 3 m).
+    2026-11-19: un singur punct fals la 3 cm de robot a declansat oprirea de siguranta."""
+    if len(xy) == 0 or min_neighbors <= 0:
+        return xy, np.ones(len(xy), bool)
+    from scipy.spatial import cKDTree
+    cnt = np.array([len(n) - 1 for n in cKDTree(xy).query_ball_point(xy, radius)])
+    keep = cnt >= min_neighbors
+    return xy[keep], keep

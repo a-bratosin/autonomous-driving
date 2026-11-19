@@ -65,5 +65,7 @@ obstacle_node:
     self_margin: 0.03
     safety_horizon: 0.3
     safety_margin: 0.03
+    isolated_radius: 0.05     # m: punct cu mai putin de isolated_min vecini la atat = zgomot, ignorat
+    isolated_min: 2
     ignore_behind: 0.25       # m de la marginea robotului, in spate (opus mersului): mai departe -> nu merge la MPC
     log_file: ''

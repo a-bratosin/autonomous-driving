@@ -49,6 +49,7 @@ def generate_launch_description():
                              'v': ParameterValue(v, value_type=float),
                              'log_file': log_path('_mpc.csv'),
                              'v_max': ParameterValue(LaunchConfiguration('v_max'), value_type=float),
+                             'rpm_max': ParameterValue(LaunchConfiguration('rpm_max'), value_type=float),
                              # v2: cu lidarul, MPC-ul ocoleste obstacole
                              'n_obs': ParameterValue(PythonExpression(['3 if ', lidar_on, ' else 0']),
                                                      value_type=int)}],
@@ -59,6 +60,7 @@ def generate_launch_description():
         DeclareLaunchArgument('traj_args', default_value='[60.0, 35.0, 1.0, 0.0]'),
         DeclareLaunchArgument('v', default_value='30.0'),
         DeclareLaunchArgument('v_max', default_value='0.6'),     # m/s pe axa, limita MPC-ului
+        DeclareLaunchArgument('rpm_max', default_value='190.0'), # RPM, limita rotilor in plan
         DeclareLaunchArgument('port', default_value='/dev/esp32'),
         DeclareLaunchArgument('log_dir', default_value='/root/ros2_ws/loguri'),
         DeclareLaunchArgument('run', default_value='mpc'),
