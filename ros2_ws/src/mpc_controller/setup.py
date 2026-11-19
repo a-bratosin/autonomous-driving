@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'mpc_node = mpc_controller.mpc_node:main',
+            'obstacle_node = mpc_controller.obstacle_node:main',
         ],
     },
 )

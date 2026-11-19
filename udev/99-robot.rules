@@ -1,17 +1,14 @@
-# Cu doua dispozitive USB-serial, ordinea in care primesc ttyUSB0 si ttyUSB1
-# depinde de enumerarea la boot si SE SCHIMBA intre reporniri. Fara nume
-# stabile o sa trimiti la un moment dat comenzi de motor catre lidar.
+# Nume fixe pentru ESP32 si lidar. Ambele au convertor CP2102 cu ACELASI serial (0001),
+# deci se deosebesc doar dupa portul USB in care sunt bagate (verificat 2026-11-19):
+#   ESP32  -> portul USB-A de pe placa (cel de langa stickul de sistem): KERNELS 1-2.1
+#   lidar  -> portul 1 al hubului extern (hubul e in celalalt port USB-A): KERNELS 1-2.2.1
+# Daca muti cablurile, regulile nu mai corespund: vezi portul cu
+#   udevadm info -q property -n /dev/ttyUSB0 | grep ID_PATH
 #
-# Gaseste identificatorii cu:
-#   udevadm info -a -n /dev/ttyUSB0 | grep -E 'idVendor|idProduct|serial'
-#
-# Instalare:
-#   sudo cp udev/99-robot.rules /etc/udev/rules.d/
+# Instalare (o singura data):
+#   sudo cp ~/project_mpc/udev/99-robot.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
+#   ls -l /dev/esp32 /dev/rplidar
 
-# ESP32 cu bridge CP2102 (DE ADAPTAT: pune serial-ul placii tale)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="INLOCUIESTE_CU_SERIALUL_TAU", SYMLINK+="esp32", MODE="0666"
-
-# RPLIDAR A1 (bridge CP2102). Daca ambele placi folosesc CP2102, campul
-# serial este singurul lucru care le deosebeste - nu-l omite.
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="INLOCUIESTE_CU_SERIALUL_LIDARULUI", SYMLINK+="rplidar", MODE="0666"
+SUBSYSTEM=="tty", KERNELS=="1-2.1", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="esp32", MODE="0666"
+SUBSYSTEM=="tty", KERNELS=="1-2.2.1", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="rplidar", MODE="0666"

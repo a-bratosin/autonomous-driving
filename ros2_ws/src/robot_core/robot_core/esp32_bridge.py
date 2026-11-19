@@ -113,6 +113,10 @@ class Esp32Bridge(Node):
         self.declare_parameter('base_frame', 'base_link')
         self.declare_parameter('esp_feedback', True)    # corectia PD pe ESP32 (varianta B)
         self.declare_parameter('log_file', '')          # CSV ca la stream_test.py; '' = fara
+        # v2: stratul de siguranta (obstacle_node, /safety/state). Cu use_safety, "stop" de
+        # acolo sau lipsa mesajelor mai mult de safety_timeout -> STOP la ESP32.
+        self.declare_parameter('use_safety', False)
+        self.declare_parameter('safety_timeout', 0.5)
 
         gp = self.get_parameter
         self.plan_timeout = float(gp('plan_timeout').value)
@@ -120,6 +124,10 @@ class Esp32Bridge(Node):
         self.odom_frame = gp('odom_frame').value
         self.base_frame = gp('base_frame').value
         self.esp_fb = bool(gp('esp_feedback').value)
+        self.use_safety = bool(gp('use_safety').value)
+        self.safety_timeout = float(gp('safety_timeout').value)
+        self.last_safety = None
+        self.safety_tripped = False
 
         port = gp('port').value
         self.ser = serial.Serial()
@@ -158,6 +166,8 @@ class Esp32Bridge(Node):
         self.status_pub = self.create_publisher(String, '/esp32/status', latched)
         self.tf_broadcaster = TransformBroadcaster(self)
         self.create_subscription(MultiDOFJointTrajectory, '/mpc/plan', self.cb_plan, 10)
+        if self.use_safety:
+            self.create_subscription(String, '/safety/state', self.cb_safety, 10)
         self.create_timer(0.05, self.watchdog)
         self.create_timer(5.0, self.report)
 
@@ -194,6 +204,8 @@ class Esp32Bridge(Node):
 
     # ------------------------------------------------------------------
     def cb_plan(self, msg):
+        if self.safety_tripped:
+            return                    # dupa o oprire de siguranta nu mai reintram in stream
         if not self.clock.ready():
             self.get_logger().warn('Plan ignorat: ceasul ESP32 inca nu e sincronizat',
                                    throttle_duration_sec=1.0)
@@ -233,10 +245,24 @@ class Esp32Bridge(Node):
         self.n_plan += 1
 
     # ------------------------------------------------------------------
+    def cb_safety(self, msg):
+        self.last_safety = time.time()
+        if msg.data.startswith('stop') and self.streaming and not self.safety_tripped:
+            self.safety_tripped = True
+            self.get_logger().error('SIGURANTA: obstacol in calea robotului (%s)' % msg.data)
+            self.send_stop('siguranta lidar')
+            self.status('stop,siguranta lidar')
+
     def watchdog(self):
         if self.streaming and self.plan_seen and self.last_plan_host is not None \
                 and time.time() - self.last_plan_host > self.plan_timeout:
             self.send_stop('niciun plan de %.0f ms' % (self.plan_timeout * 1000))
+        if self.use_safety and self.streaming and self.plan_seen and not self.safety_tripped and \
+                (self.last_safety is None or time.time() - self.last_safety > self.safety_timeout):
+            self.safety_tripped = True
+            self.get_logger().error('SIGURANTA: nicio veste de la lidar de %.1f s' % self.safety_timeout)
+            self.send_stop('lidar fara date')
+            self.status('stop,lidar fara date')
 
     def report(self):
         if self.clock.ready():

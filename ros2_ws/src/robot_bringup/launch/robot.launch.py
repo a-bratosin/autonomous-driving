@@ -40,20 +40,26 @@ def generate_launch_description():
     sllidar_launch = os.path.join(get_package_share_directory('sllidar_ros2'),
                                   'launch', 'sllidar_a1_launch.py')
 
+    lidar_on = PythonExpression(["'", use_lidar, "'.lower() == 'true'"])
     mpc = Node(
         package='mpc_controller', executable='mpc_node', name='mpc_node',
         output='screen',
         parameters=[config, {'traj': traj,
                              'traj_args': ParameterValue(traj_args, value_type=None),
                              'v': ParameterValue(v, value_type=float),
-                             'log_file': log_path('_mpc.csv')}],
+                             'log_file': log_path('_mpc.csv'),
+                             'v_max': ParameterValue(LaunchConfiguration('v_max'), value_type=float),
+                             # v2: cu lidarul, MPC-ul ocoleste obstacole
+                             'n_obs': ParameterValue(PythonExpression(['3 if ', lidar_on, ' else 0']),
+                                                     value_type=int)}],
     )
 
     return LaunchDescription([
         DeclareLaunchArgument('traj', default_value='elipsa'),
         DeclareLaunchArgument('traj_args', default_value='[60.0, 35.0, 1.0, 0.0]'),
         DeclareLaunchArgument('v', default_value='30.0'),
-        DeclareLaunchArgument('port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('v_max', default_value='0.6'),     # m/s pe axa, limita MPC-ului
+        DeclareLaunchArgument('port', default_value='/dev/esp32'),
         DeclareLaunchArgument('log_dir', default_value='/root/ros2_ws/loguri'),
         DeclareLaunchArgument('run', default_value='mpc'),
         DeclareLaunchArgument('use_lidar', default_value='false'),
@@ -63,17 +69,24 @@ def generate_launch_description():
             package='robot_core', executable='esp32_bridge', name='esp32_bridge',
             output='screen',
             parameters=[config, {'port': LaunchConfiguration('port'),
-                                 'log_file': log_path('_tele.csv')}],
+                                 'log_file': log_path('_tele.csv'),
+                                 'use_safety': ParameterValue(lidar_on, value_type=bool)}],
         ),
         mpc,
         # Cand MPC-ul termina (gata / oprit), se opreste tot; puntea trimite STOP si "x".
         RegisterEventHandler(OnProcessExit(target_action=mpc,
                                            on_exit=[EmitEvent(event=Shutdown(reason='mpc terminat'))])),
 
-        # Lidarul e implicit oprit; il pornesti cand treci la SLAM.
+        # v2: lidarul (RPLIDAR A1, 115200 baud) + obstacolele pentru MPC + siguranta
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(sllidar_launch),
-            launch_arguments={'serial_port': LaunchConfiguration('lidar_port')}.items(),
+            launch_arguments={'serial_port': LaunchConfiguration('lidar_port'),
+                              'serial_baudrate': '115200', 'frame_id': 'laser'}.items(),
             condition=IfCondition(use_lidar),
+        ),
+        Node(
+            package='mpc_controller', executable='obstacle_node', name='obstacle_node',
+            output='screen', condition=IfCondition(use_lidar),
+            parameters=[config, {'log_file': log_path('_obs.csv')}],
         ),
     ])

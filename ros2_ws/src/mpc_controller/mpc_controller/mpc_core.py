@@ -22,6 +22,23 @@ primul pas), deci constrangerile raman liniare: QP variabil in timp (LTV-MPC).
 Variabilele de decizie sunt doar acceleratiile (3 N); pozitiile si vitezele se exprima
 din ele (forma condensata). Cu N = 20 sunt 60 de variabile.
 
+Obstacole (v2)
+--------------
+Cu n_obs > 0, solve() primeste si puncte de obstacol (lidar, cadrul terenului). Pentru
+fiecare pas k se aleg cel mult n_obs puncte apropiate de pozitia prezisa la pasul trecut
+si se impune cate un semiplan: robotul (un cerc cu raza d_safe) sta de partea libera a
+unei drepte prin punct:
+    n . p[k] + s[k] >= n . c + d_safe,   s[k] >= 0
+Normala n e:
+  - radiala, de la punct spre pozitia prezisa, daca traseul dorit trece pe langa punct;
+  - LATERALA (perpendiculara pe directia de mers) daca traseul dorit trece prin obstacol.
+    Cu normala radiala robotul ar fi impins inapoi si s-ar opri in fata obstacolului;
+    cu cea laterala il ocoleste. Partea (stanga / dreapta) e cea in care e deja planul
+    anterior, deci ramane aceeasi de la un pas la altul; la egalitate, stanga.
+s[k] (o variabila pe pas) face constrangerile "moi": problema are mereu solutie, iar
+incalcarea costa rho_lin * s + rho_quad * s^2, mult peste orice eroare de traseu (la
+2000 / 2e4, robotul tinut 4 s in fata unui perete a ales sa treaca prin el, in simulare).
+
 Turatiile rotilor (ca wheelSpeeds() din firmware, RPM, + = roata impinge inainte):
     M1 = cf vbx - cl vby - cr w     M2 = cf vbx + cl vby - cr w
     M3 = cf vbx - cl vby + cr w     M4 = cf vbx + cl vby + cr w
@@ -32,6 +49,9 @@ import math
 
 import casadi as cas
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 # ---- Constante din basic_for200hz.ino (masurate, vezi comentariile de acolo) ----
 RPM_PER_CMS = 60.0 / (math.pi * 10.4)   # roata de 104 mm
@@ -63,10 +83,20 @@ class MpcQP(object):
     def __init__(self, N=20, dt=0.1, q_pos=(40.0, 40.0, 10.0), q_vel=(1.0, 1.0, 0.3),
                  r_acc=(0.05, 0.05, 0.01), r_jerk=(0.2, 0.2, 0.05), terminal=5.0,
                  rpm_max=190.0, v_max=0.6, w_max=2.5, a_max=1.5, alpha_max=4.0,
-                 solver='qpoases'):
+                 solver='qpoases', n_obs=0, d_safe=0.36, obs_range=0.6,
+                 rho_lin=1.0e5, rho_quad=1.0e6):
         self.N, self.dt = N, dt
         self.rpm_max, self.v_max, self.w_max = rpm_max, v_max, w_max
-        n = 3 * N
+        self.n_obs, self.d_safe, self.obs_range = int(n_obs), d_safe, obs_range
+        self.rho_lin = rho_lin
+        self.w_front = 1.0                       # m: ocolirea incepe cand obstacolul e la atat in fata
+        self.w_back = 0.9                        # m: si se termina la atat dupa el
+        self.max_detour = 0.90                   # m: ocolire mai lata = blocaj, robotul se opreste
+        self.blocked = False
+        self.side_hyst = 0.25                    # m: cat de mult mai scurta sa fie cealalta parte
+        self.side_mem = []
+        self.na = 3 * N                         # acceleratiile
+        n = self.na + (N if self.n_obs > 0 else 0)   # + o variabila de slabire pe pas
         self.n = n
 
         k = np.arange(1, N + 1)[:, None]
@@ -85,6 +115,8 @@ class MpcQP(object):
         self.wk = wk
 
         H = np.zeros((n, n))
+        if self.n_obs > 0:
+            H[self.na:, self.na:] = 2.0 * rho_quad * np.eye(N)
         for j in range(3):
             Hj = 2.0 * (q_pos[j] * self.Gp.T @ (wk[:, None] * self.Gp)
                         + q_vel[j] * self.Gv.T @ (wk[:, None] * self.Gv)
@@ -94,11 +126,14 @@ class MpcQP(object):
 
         lb = np.empty(n)
         lb[:2 * N] = -a_max
-        lb[2 * N:] = -alpha_max
+        lb[2 * N:3 * N] = -alpha_max
         self.lbx, self.ubx = lb, -lb
+        if self.n_obs > 0:
+            self.lbx[self.na:] = 0.0
+            self.ubx[self.na:] = cas.inf
 
-        # Randuri: 4 roti x N, apoi |vx|, |vy|, |w| x N
-        self.m = 7 * N
+        # Randuri: 4 roti x N, apoi |vx|, |vy|, |w| x N, apoi n_obs x N obstacole
+        self.m = 7 * N + self.n_obs * N
         opts = {'printLevel': 'none', 'error_on_fail': False} if solver == 'qpoases' else \
             {'error_on_fail': False, 'osqp': {'verbose': False, 'eps_abs': 1e-5, 'eps_rel': 1e-5,
                                               'polish': True, 'max_iter': 4000}}
@@ -109,11 +144,173 @@ class MpcQP(object):
                                                     'a': cas.Sparsity(0, n)}, opts)
         self.z_prev = None
         self.h_pred = None
+        self.p_pred = None
+        self.obs_rows = []
 
     # ------------------------------------------------------------------
-    def solve(self, x0, ref):
+    @staticmethod
+    def cluster(obs, gap=0.15):
+        """Grupeaza punctele: doua puncte la mai putin de gap sunt in acelasi obstacol."""
+        pairs = cKDTree(obs).query_pairs(gap, output_type='ndarray')
+        n = len(obs)
+        g = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)) if len(pairs) \
+            else coo_matrix((n, n))
+        nc, lab = connected_components(g, directed=False)
+        return lab, nc
+
+    def _sides(self, obs, lab, nc, ref):
+        """Pentru fiecare obstacol: pe ce parte a traseului il ocolim (+1 stanga, -1 dreapta,
+        0 = traseul trece oricum pe langa). Se alege ocolirea mai scurta; partea aleasa se
+        pastreaza (side_mem) cat timp cealalta nu e mai scurta cu peste side_hyst."""
+        sides = np.zeros(nc)
+        mem_new = []
+        R = ref[1:, :2]
+        V = ref[1:, 3:5]
+        # directia de mers de acum (primul pas cu viteza), pentru "obstacolul e in spate"
+        k0 = int(np.argmax(np.hypot(V[:, 0], V[:, 1]) > 1e-3))
+        sp0 = math.hypot(V[k0, 0], V[k0, 1])
+        t0 = V[k0] / sp0 if sp0 > 1e-3 else np.zeros(2)
+        for q in range(nc):
+            P = obs[lab == q]
+            cen = P.mean(axis=0)
+            k = int(np.argmin(np.hypot(R[:, 0] - cen[0], R[:, 1] - cen[1])))
+            sp = math.hypot(V[k, 0], V[k, 1])
+            if sp < 1e-3:
+                continue
+            t = V[k] / sp
+            rel = P - R[k]
+            lat = t[0] * rel[:, 1] - t[1] * rel[:, 0]       # + = punctul e in stanga traseului
+            along = rel @ t
+            # obstacolele pana la w_front in fata ultimului punct al orizontului (traseul
+            # prelungit drept): ocolirea poate incepe inainte ca orizontul sa ajunga la ele
+            near = (along > -max(self.w_back, self.d_safe)) & (along < max(self.w_front, self.d_safe))
+            if not np.any(near) or (np.min(np.abs(lat[near])) >= self.d_safe and
+                                    (np.all(lat[near] > 0) or np.all(lat[near] < 0))):
+                continue                                    # traseul trece oricum la distanta
+            mem = next((ms for mc, ms in self.side_mem if math.hypot(*(mc - cen)) < 0.30), None)
+            if mem is None and sp0 > 1e-3 and np.max((P - ref[0, :2]) @ t0) < 0:
+                # obstacol vazut prima data deja IN SPATELE robotului (de ex. un perete in
+                # spatele startului): nu l-am ocolit, deci nu ii aplicam rampa de revenire
+                continue
+            need_left = np.max(lat) + self.d_safe           # cat trebuie mutat robotul in stanga
+            need_right = -np.min(lat) + self.d_safe
+            if min(need_left, need_right) > self.max_detour:
+                self.blocked = True                         # prea lat: robotul se opreste in fata
+                continue
+            side = 1.0 if need_left <= need_right else -1.0
+            for mc, ms in self.side_mem:
+                if math.hypot(*(mc - cen)) < 0.30:
+                    keep_cost = need_left if ms > 0 else need_right
+                    if keep_cost - min(need_left, need_right) < self.side_hyst:
+                        side = ms
+                    break
+            sides[q] = side
+            mem_new.append((cen, side))
+        self.side_mem = mem_new
+        return sides
+
+    def _obstacle_rows(self, p0, v0, ref, obs, path=None):
+        """Randurile semiplanelor (vezi docstring-ul modulului). Intoarce (A, lb) pentru
+        n_obs * N randuri; randurile nefolosite raman inactive (lb = -inf).
+        path: nefolosit inca (anticiparea de-a lungul traseului real e de facut)."""
+        N, n_obs = self.N, self.n_obs
+        A = np.zeros((n_obs * N, self.n))
+        lb = np.full(n_obs * N, -cas.inf)
+        self.obs_rows = []
+        self.blocked = False
+        if obs is None or len(obs) == 0:
+            self.side_mem = []
+            return A, lb
+        obs = np.asarray(obs, float)[:, :2]
+        pp = self.p_pred if self.p_pred is not None else ref[1:, :2]
+        R = ref[1:, :2]
+        V = ref[1:, 3:5]
+        reach = self.d_safe + self.obs_range
+        # doar punctele la care poate ajunge orizontul
+        span = np.vstack([pp, R, p0[None, :2]])
+        dmin, _ = cKDTree(span).query(obs)
+        obs = obs[dmin < reach]
+        if len(obs) == 0:
+            self.side_mem = []
+            return A, lb
+        lab, nc = self.cluster(obs)
+        sides = self._sides(obs, lab, nc, ref)
+
+        sp = np.hypot(V[:, 0], V[:, 1])
+        T = np.where(sp[:, None] > 1e-3, V / np.maximum(sp, 1e-9)[:, None], 0.0)   # N x 2
+        PERP = np.c_[-T[:, 1], T[:, 0]]
+        rows = [[] for _ in range(N)]                       # (nrm, bound, c)
+        lat_cl = [set() for _ in range(N)]
+        # 1) laterale: un semiplan pe tot obstacolul, cat timp traseul trece pe langa el
+        #    (fereastra: w_front inaintea obstacolului, w_back dupa el, pe directia de mers)
+        for q in np.nonzero(sides)[0]:
+            P = obs[lab == q]
+            along = (P[None, :, 0] - R[:, None, 0]) * T[:, None, 0] + (P[None, :, 1] - R[:, None, 1]) * T[:, None, 1]
+            act = np.any((along > -self.w_back) & (along < self.w_front), axis=1) & (sp > 1e-3)
+            # cat de departe e obstacolul in fata (ahead) sau in spatele (behind) pasului k;
+            # pana la d_safe e nevoie de toata distanta laterala, apoi ea scade liniar la 0
+            # la w_front in fata / w_back in spate: robotul se da la o parte si revine treptat
+            ahead = np.maximum(np.min(along, axis=1), 0.0)
+            behind = np.maximum(-np.max(along, axis=1), 0.0)
+            r_f = np.clip((self.w_front - ahead) / max(self.w_front - self.d_safe, 1e-6), 0.0, 1.0)
+            r_b = np.clip((self.w_back - behind) / max(self.w_back - self.d_safe, 1e-6), 0.0, 1.0)
+            ramp = np.minimum(r_f, r_b)
+            for k in np.nonzero(act & (ramp > 0))[0]:
+                nrm = sides[q] * PERP[k]
+                proj = P @ nrm
+                j = int(np.argmax(proj))
+                # distanta laterala ceruta creste treptat: de la traseu (ramp 0, obstacolul la
+                # w_front in fata) la toata (ramp 1, obstacolul la d_safe sau mai aproape)
+                full = float(proj[j]) + self.d_safe
+                on_path = float(nrm @ R[k])
+                rows[k].append((nrm, on_path + ramp[k] * (full - on_path), P[j]))
+                if ramp[k] >= 1.0:
+                    # in dreptul obstacolului: doar semiplanul lateral (unul radial l-ar
+                    # impinge inapoi). Cu rampa partiala raman si cele radiale: pe o curba
+                    # descompunerea inainte / lateral e aproximativa
+                    lat_cl[k].add(q)
+        # 2) restul: semiplane radiale de la cele mai apropiate puncte (cate unul pe celula
+        #    de 15 cm, ca sa fie raspandite)
+        cell = np.floor(obs / 0.15).astype(np.int64)
+        _, rep_idx = np.unique(cell[:, 0] * 1000003 + cell[:, 1], return_index=True)
+        C = obs[rep_idx]
+        CL = lab[rep_idx]
+        D = np.hypot(C[None, :, 0] - pp[:, None, 0], C[None, :, 1] - pp[:, None, 1])   # N x M
+        order = np.argsort(D, axis=1)
+        for k in range(N):
+            free_slots = n_obs - len(rows[k])
+            if free_slots <= 0:
+                continue
+            for i in order[k]:
+                if D[k, i] > reach or free_slots <= 0:
+                    break
+                if CL[i] in lat_cl[k]:
+                    continue
+                c = C[i]
+                v = pp[k] - c
+                if math.hypot(*v) < 1e-3:
+                    v = R[k] - c
+                if math.hypot(*v) < 1e-3:
+                    continue
+                nrm = v / math.hypot(*v)
+                rows[k].append((nrm, float(nrm @ c) + self.d_safe, c))
+                free_slots -= 1
+        free = p0[None, :2] + v0[None, :2] * self.kdt[:, None]
+        for k in range(N):
+            for slot, (nrm, bound, c) in enumerate(rows[k][:n_obs]):
+                r = k * n_obs + slot
+                A[r, 0:N] = nrm[0] * self.Gp[k]
+                A[r, N:2 * N] = nrm[1] * self.Gp[k]
+                A[r, self.na + k] = 1.0
+                lb[r] = bound - nrm @ free[k]
+                self.obs_rows.append((k, c, nrm))
+        return A, lb
+
+    def solve(self, x0, ref, obs=None, path=None):
         """x0: (x, y, h, vx, vy, w), cadrul terenului, h continuu.
         ref: matrice (N + 1) x 6, referinta la k = 0..N (doar 1..N intra in cost).
+        obs: puncte de obstacol M x 2 (m, cadrul terenului), doar daca n_obs > 0.
+        path: traseul dorit dupa orizont (K x 2), pentru a incepe ocolirea din timp.
         Intoarce (traseu (N + 1) x 6, acceleratii N x 3, info)."""
         N, dt = self.N, self.dt
         p0 = np.array(x0[:3], float)
@@ -138,6 +335,8 @@ class MpcQP(object):
         else:
             hs = p0[2] + v0[2] * self.kdt
 
+        if self.n_obs > 0:
+            g[self.na:] = self.rho_lin
         A = np.zeros((self.m, self.n))
         lba = np.zeros(self.m)
         uba = np.zeros(self.m)
@@ -151,7 +350,7 @@ class MpcQP(object):
                 ch = SIGN_ROT[wi] * CR
                 A[r, 0:N] = cx * Gv[k]
                 A[r, N:2 * N] = cy * Gv[k]
-                A[r, 2 * N:] = ch * Gv[k]
+                A[r, 2 * N:3 * N] = ch * Gv[k]
                 const = cx * v0[0] + cy * v0[1] + ch * v0[2]
                 lba[r] = -self.rpm_max - const
                 uba[r] = self.rpm_max - const
@@ -162,6 +361,11 @@ class MpcQP(object):
                 lba[r] = -lim - v0[j]
                 uba[r] = lim - v0[j]
                 r += 1
+        if self.n_obs > 0:
+            Ao, lbo = self._obstacle_rows(p0, v0, ref, obs, path)
+            A[r:, :] = Ao
+            lba[r:] = lbo
+            uba[r:] = cas.inf
 
         x_init = self._warm()
         sol = self.qp(h=self.H, g=g, a=A, lba=lba, uba=uba, lbx=self.lbx, ubx=self.ubx, x0=x_init)
@@ -171,13 +375,12 @@ class MpcQP(object):
             sol = self.qp_box(h=self.H, g=g, lbx=self.lbx, ubx=self.ubx, x0=x_init)
             used = 'box' if self.qp_box.stats()['success'] else 'fail'
         if used == 'fail':
-            self.z_prev = None
-            self.h_pred = None
+            self.reset()
             return None, None, {'used': used}
         z = np.array(sol['x']).ravel()
         self.z_prev = z
 
-        acc = z.reshape(3, N).T
+        acc = z[:self.na].reshape(3, N).T
         traj = np.zeros((N + 1, 6))
         traj[0] = np.concatenate([p0, v0])
         for j in range(3):
@@ -185,19 +388,25 @@ class MpcQP(object):
             traj[1:, 3 + j] = v0[j] + self.Gv @ acc[:, j]
         # unghiul pe orizont la pasul urmator (decalat cu un pas)
         self.h_pred = np.concatenate([traj[2:, 2], traj[-1:, 2] + traj[-1, 5] * dt])
+        self.p_pred = np.vstack([traj[2:, :2], traj[-1:, :2] + traj[-1, 3:5] * dt])
         rpm = max(np.max(np.abs(wheel_rpm(t[3], t[4], t[5], t[2]))) for t in traj)
-        return traj, acc, {'used': used, 'rpm_max': rpm}
+        slack = float(np.max(z[self.na:])) if self.n_obs > 0 else 0.0
+        return traj, acc, {'used': used, 'rpm_max': rpm, 'slack': slack,
+                           'n_obs_rows': len(self.obs_rows), 'blocked': self.blocked}
 
     def _warm(self):
         if self.z_prev is None:
             return np.zeros(self.n)
-        z = self.z_prev.reshape(3, self.N)
-        z = np.concatenate([z[:, 1:], z[:, -1:]], axis=1)
-        return z.ravel()
+        z = self.z_prev[:self.na].reshape(3, self.N)
+        z = np.concatenate([z[:, 1:], z[:, -1:]], axis=1).ravel()
+        if self.n_obs > 0:
+            z = np.concatenate([z, np.zeros(self.N)])
+        return z
 
     def reset(self):
         self.z_prev = None
         self.h_pred = None
+        self.p_pred = None
 
 
 # =====================================================================
@@ -310,6 +519,24 @@ def make_reference(kind, args, v, acc):
     raise ValueError('traiectorie necunoscuta: %s' % kind)
 
 
+def path_ahead(ref, tau, N, dt, ahead=1.2, step=0.05):
+    """Traseul dorit de la capatul orizontului inca `ahead` m inainte (puncte la ~step m),
+    pentru MpcQP.solve(path=...)."""
+    pts = []
+    t = tau + N * dt
+    last = ref.at(t)
+    dist = 0.0
+    t_end = getattr(ref, 'T', 0.0) + 0.1
+    while dist < ahead and t < t_end + 1e-9:
+        p = ref.at(t)
+        v = math.hypot(p[3], p[4])
+        pts.append(p[:2])
+        dist += math.hypot(p[0] - last[0], p[1] - last[1])
+        last = p
+        t += step / max(v, 0.05)
+    return np.array(pts) if len(pts) > 1 else None
+
+
 class PlacedRef(object):
     """Referinta asezata la pozitia de start (x0, y0, h0) si pornita la momentul t_start."""
 
@@ -326,3 +553,31 @@ class PlacedRef(object):
 
     def block(self, tau, N, dt):
         return np.array([self.at(tau + k * dt) for k in range(N + 1)])
+
+
+class TimeGovernor(object):
+    """Timpul traseului (tau) merge mai incet cand robotul ramane in urma PE DIRECTIA DE
+    MERS (de ex. ocoleste un obstacol sau e blocat): referinta il asteapta, in loc sa
+    plece mai departe si sa-l traga peste colt. Abaterea laterala (ocolirea) nu
+    incetineste timpul. Viteza timpului: 1 pana la lag0, scade liniar, 0 la lag0 + span."""
+
+    def __init__(self, lag0=0.08, span=0.20):
+        self.lag0, self.span = lag0, span
+        self.tau = None
+
+    def step(self, ref, tau_wall, dt, pos, hold=False):
+        """ref: PlacedRef; tau_wall: timpul fara intarziere (din ceas); pos: (x, y) robot;
+        hold: drumul e blocat, timpul sta pe loc. Intoarce tau de folosit acum."""
+        if self.tau is None or tau_wall <= 0:
+            self.tau = tau_wall
+            return self.tau
+        if hold:
+            return self.tau
+        r = ref.at(self.tau)
+        v = math.hypot(r[3], r[4])
+        rate = 1.0
+        if v > 1e-3:
+            lag = ((r[0] - pos[0]) * r[3] + (r[1] - pos[1]) * r[4]) / v
+            rate = min(max(1.0 - (lag - self.lag0) / self.span, 0.0), 1.0)
+        self.tau = min(self.tau + rate * dt, tau_wall)
+        return self.tau

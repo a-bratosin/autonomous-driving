@@ -29,13 +29,14 @@ import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped, Quaternion, Transform, Twist
 from nav_msgs.msg import Odometry, Path
+from sensor_msgs.msg import PointCloud2
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
-from mpc_controller.mpc_core import MpcQP, PlacedRef, make_reference, wrap_pi
+from mpc_controller.mpc_core import MpcQP, PlacedRef, TimeGovernor, make_reference, wrap_pi
 
 
 def yaw_q(yaw):
@@ -88,6 +89,12 @@ class MpcNode(Node):
         d('w_max', 2.5)               # rad/s
         d('a_max', 1.5)               # m/s^2 pe axa (rampa rotilor ~1.6)
         d('alpha_max', 4.0)           # rad/s^2
+        # v2: obstacole din lidar (/obstacles, de la obstacle_node). n_obs 0 = ca in v1.
+        d('n_obs', 0)                 # semiplane pe pas (0 = fara obstacole)
+        d('d_safe', 0.37)             # m: centrul robotului fata de orice punct (0.315 + 5.5 cm)
+        d('obs_timeout', 0.5)         # s: obstacole mai vechi -> nu mai planific (ESP32 opreste)
+        d('max_detour', 0.9)          # m: ocolire mai lata = blocaj, robotul se opreste in fata
+        d('governor', True)           # referinta asteapta robotul ramas in urma
         d('log_file', '')
 
         g = lambda n: self.get_parameter(n).value
@@ -97,7 +104,14 @@ class MpcNode(Node):
                          r_acc=g('r_acc'), r_jerk=g('r_jerk'), terminal=float(g('terminal')),
                          rpm_max=float(g('rpm_max')), v_max=float(g('v_max')),
                          w_max=float(g('w_max')), a_max=float(g('a_max')),
-                         alpha_max=float(g('alpha_max')), solver=g('solver'))
+                         alpha_max=float(g('alpha_max')), solver=g('solver'),
+                         n_obs=int(g('n_obs')), d_safe=float(g('d_safe')))
+        self.mpc.max_detour = float(g('max_detour'))
+        self.n_obs = int(g('n_obs'))
+        self.obs_timeout = float(g('obs_timeout'))
+        self.obs = None               # (t, puncte M x 2)
+        self.gov = TimeGovernor() if bool(g('governor')) else None
+        self.blocked_since = None
         args = list(g('traj_args'))
         self.ref_shape = make_reference(g('traj'), args, float(g('v')), float(g('acc')))
         self.start_delay, self.settle = float(g('start_delay')), float(g('settle'))
@@ -120,7 +134,7 @@ class MpcNode(Node):
         if g('log_file'):
             self.log = open(g('log_file'), 'w')
             self.log.write('t,tau,mx,my,mh,x0,y0,h0,rx,ry,rh,px,py,ph,pvx,pvy,pw,'
-                           'solve_ms,used,rpm,reset\n')
+                           'solve_ms,used,rpm,reset,n_obs_pts,slack,blocked,tau_wall\n')
 
         latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.plan_pub = self.create_publisher(MultiDOFJointTrajectory, '/mpc/plan', 10)
@@ -129,6 +143,8 @@ class MpcNode(Node):
         self.status_pub = self.create_publisher(String, '/mpc/status', latched)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
         self.create_subscription(String, '/esp32/status', self.cb_esp_status, latched)
+        if self.n_obs > 0:
+            self.create_subscription(PointCloud2, '/obstacles', self.cb_obs, 5)
         self.timer = self.create_timer(self.Ts, self.step)
 
         self.get_logger().info(
@@ -148,6 +164,10 @@ class MpcNode(Node):
             self.get_logger().error('ESP32 a iesit din stream (%s): MPC oprit. '
                                     'Reporneste nodul pentru o rulare noua.' % msg.data)
             self.finish('oprit,' + msg.data)
+
+    def cb_obs(self, msg):
+        pts = np.frombuffer(bytes(msg.data), np.float32).reshape(-1, 3)[:, :2].astype(float)
+        self.obs = (time.time(), pts)
 
     def cb_odom(self, msg):
         h = 2.0 * math.atan2(msg.pose.pose.orientation.z, msg.pose.pose.orientation.w)
@@ -193,7 +213,20 @@ class MpcNode(Node):
             self.set_status('merg')
             self.get_logger().info('Start de la (%.3f, %.3f, %.1f grd), traseul porneste in %.1f s'
                                    % (meas[0], meas[1], math.degrees(meas[2]), self.start_delay))
-        tau = t_meas - self.t_start
+        tau_wall = t_meas - self.t_start
+        obs = None
+        if self.n_obs > 0:
+            if self.obs is None or now - self.obs[0] > self.obs_timeout:
+                self.get_logger().warn('Obstacole lipsa sau vechi: nu trimit plan (ESP32 se opreste)',
+                                       throttle_duration_sec=1.0)
+                return
+            obs = self.obs[1]
+        if self.gov is not None:
+            pos = self.plan_at(t_meas) if self.plan is not None else None
+            tau = self.gov.step(self.ref, tau_wall, self.Ts, (pos if pos is not None else meas)[:2],
+                                hold=self.blocked_since is not None)
+        else:
+            tau = tau_wall
         if tau > self.ref.T + self.settle:
             self.finish('gata')
             return
@@ -210,13 +243,20 @@ class MpcNode(Node):
 
         blk = self.ref.block(tau, self.N, self.Ts)
         t0 = time.perf_counter()
-        traj, _, info = self.mpc.solve(x0, blk)
+        traj, _, info = self.mpc.solve(x0, blk, obs)
         ms = (time.perf_counter() - t0) * 1e3
         self.solve_ms.append(ms)
         if traj is None:
             self.get_logger().error('QP esuat: nu trimit plan (ESP32 se opreste dupa 300 ms)')
             self.plan = None
             return
+        if info.get('blocked'):
+            if self.blocked_since is None:
+                self.blocked_since = now
+                self.get_logger().warn('Drum blocat: robotul asteapta in fata obstacolului')
+        elif self.blocked_since is not None:
+            self.get_logger().info('Drum liber dupa %.1f s' % (now - self.blocked_since))
+            self.blocked_since = None
         if ms > 0.8 * self.Ts * 1e3:
             self.get_logger().warn('Rezolvarea a durat %.0f ms (Ts %.0f ms)' % (ms, self.Ts * 1e3))
         self.plan = (t_meas, traj)
@@ -225,10 +265,12 @@ class MpcNode(Node):
 
         if self.log:
             p = traj[1]
-            self.log.write('%.4f,%.3f,%s,%s,%s,%s,%.2f,%s,%.0f,%d\n' % (
+            self.log.write('%.4f,%.3f,%s,%s,%s,%s,%.2f,%s,%.0f,%d,%d,%.4f,%d,%.3f\n' % (
                 t_meas, tau, ','.join('%.5f' % v for v in meas[:3]),
                 ','.join('%.5f' % v for v in x0[:3]), ','.join('%.5f' % v for v in blk[0, :3]),
-                ','.join('%.5f' % v for v in p), ms, info['used'], info.get('rpm_max', 0), reset))
+                ','.join('%.5f' % v for v in p), ms, info['used'], info.get('rpm_max', 0), reset,
+                0 if obs is None else len(obs), info.get('slack', 0.0), int(bool(info.get('blocked'))),
+                tau_wall))
 
     # ------------------------------------------------------------------
     def publish_plan(self, t0, traj):

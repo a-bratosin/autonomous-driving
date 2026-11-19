@@ -1,0 +1,9 @@
+1795084763.216206 [0] sllidar_no: selected interface "lo" is not multicast-capable: disabling multicast
+[INFO] [1795084763.230087025] [sllidar_node]: SLLidar running on ROS2 package SLLidar.ROS2 SDK Version:1.0.1, SLLIDAR SDK Version:2.1.0
+[INFO] [1795084763.237975347] [sllidar_node]: SLLidar S/N: 87D8ED95C4E493CAA5E69EF016084B6E
+[INFO] [1795084763.238090663] [sllidar_node]: Firmware Ver: 1.29
+[INFO] [1795084763.238144362] [sllidar_node]: Hardware Rev: 7
+[INFO] [1795084763.239707786] [sllidar_node]: SLLidar health status : 0
+[INFO] [1795084763.239774663] [sllidar_node]: SLLidar health status : OK.
+[INFO] [1795084763.481803532] [sllidar_node]: current scan mode: Sensitivity, sample rate: 8 Khz, max_distance: 12.0 m, scan frequency:10.0 Hz, 
+[INFO] [1795084792.769133554] [sllidar_node]: Stop motor

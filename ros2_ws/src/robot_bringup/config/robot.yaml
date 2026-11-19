@@ -4,7 +4,7 @@
 
 esp32_bridge:
   ros__parameters:
-    port: /dev/ttyUSB0        # /dev/esp32 dupa ce se instaleaza udev/99-robot.rules
+    port: /dev/esp32          # udev/99-robot.rules (dupa portul USB; ESP32 direct in placa)
     baud: 115200
     reset_origin: true        # "stream r": locul de pornire devine (0, 0, 0)
     plan_timeout: 0.25        # s fara plan nou -> STOP (ESP32 opreste si el la 0.3 s)
@@ -46,4 +46,24 @@ mpc_node:
     w_max: 2.5
     a_max: 1.5                # m/s^2 pe axa; rampa rotilor (300 RPM/s) ~ 1.6 m/s^2
     alpha_max: 4.0
+
+    # v2: obstacole (n_obs 0 = ca in v1; launch-ul pune 3 cu use_lidar:=true)
+    n_obs: 0
+    d_safe: 0.37              # m, centru -> punct: 0.315 (jumatate din diagonala 440 x 451.7) + 5.5 cm
+    obs_timeout: 0.5
+    max_detour: 0.9
+    governor: true
+    log_file: ''
+
+obstacle_node:
+  ros__parameters:
+    laser_yaw: -0.021         # rad (-1.2 grd), masurat 2026-11-19: 20 cm inainte + 90 grd, ICP vs Pinpoint
+    laser_flip: false
+    r_max: 3.0
+    keep_radius: 2.5
+    voxel: 0.05
+    self_margin: 0.03
+    safety_horizon: 0.3
+    safety_margin: 0.03
+    ignore_behind: 0.25       # m de la marginea robotului, in spate (opus mersului): mai departe -> nu merge la MPC
     log_file: ''
