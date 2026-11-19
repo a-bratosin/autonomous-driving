@@ -49,7 +49,7 @@ mpc_node:
 
     # v2: obstacole (n_obs 0 = ca in v1; launch-ul pune 3 cu use_lidar:=true)
     n_obs: 0
-    d_safe: 0.37              # m, centru -> punct: 0.315 (jumatate din diagonala 440 x 451.7) + 5.5 cm
+    d_safe: 0.42              # m, centru -> punct: 0.315 (jumatate din diagonala 440 x 451.7) + 10.5 cm; cu 0.37 siguranta (0.3 s) oprea robotul la 50 cm/s langa colturi
     obs_timeout: 0.5
     max_detour: 0.9
     governor: true

@@ -91,7 +91,7 @@ class MpcNode(Node):
         d('alpha_max', 4.0)           # rad/s^2
         # v2: obstacole din lidar (/obstacles, de la obstacle_node). n_obs 0 = ca in v1.
         d('n_obs', 0)                 # semiplane pe pas (0 = fara obstacole)
-        d('d_safe', 0.37)             # m: centrul robotului fata de orice punct (0.315 + 5.5 cm)
+        d('d_safe', 0.42)             # m: centrul robotului fata de orice punct (0.315 + 10.5 cm)
         d('obs_timeout', 0.5)         # s: obstacole mai vechi -> nu mai planific (ESP32 opreste)
         d('max_detour', 0.9)          # m: ocolire mai lata = blocaj, robotul se opreste in fata
         d('governor', True)           # referinta asteapta robotul ramas in urma
