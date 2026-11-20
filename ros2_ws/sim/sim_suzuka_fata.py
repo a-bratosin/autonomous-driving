@@ -4,10 +4,10 @@ from mpc_controller.mpc_core import MpcQP, make_reference, PlacedRef
 from scipy.spatial import cKDTree
 F = '/root/ros2_ws/trasee/suzuka_spline.npy'
 tree = cKDTree(np.load(F)[:, :2])
-CASES = [(50, 0.5, 1.5, 1.5, None), (50, 0.5, 1.5, 1.0, 0.30), (50, 0.4, 1.2, 1.0, 0.30)]
+CASES = [(60, 0.5, 1.5, 1.0, 0.30), (60, 0.6, 1.5, 1.0, 0.30), (60, 0.5, 1.5, 1.0, 0.30)]
 for v, alat, wl, am, vl in CASES:
     shape = make_reference('traseu', [1.0, alat, 1.0, wl], v, 60, F); ref = PlacedRef(shape, 0, 0, 0)
-    m = MpcQP(N=20, dt=0.1, a_max=am, v_max=0.6, rpm_max=190, v_lat_max=vl)
+    m = MpcQP(N=20, dt=0.1, a_max=am, v_max=0.65, rpm_max=190, v_lat_max=vl)
     st = np.zeros(6); t = -1.0; X = []; EH = []; ms = []; rpm = 0; W = []
     while t < shape.T + 1.5:
         t0 = time.perf_counter(); traj, _, info = m.solve(st, ref.block(t, 20, 0.1)); ms.append((time.perf_counter() - t0) * 1e3)

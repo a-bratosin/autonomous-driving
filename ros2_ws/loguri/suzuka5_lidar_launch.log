@@ -1,0 +1,73 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-11-20-12-19-51-973898-ubuntu-1
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [esp32_bridge-1]: process started with pid [29]
+[INFO] [mpc_node-2]: process started with pid [31]
+[INFO] [sllidar_node-3]: process started with pid [33]
+[INFO] [obstacle_node-4]: process started with pid [35]
+[sllidar_node-3] 1795177192.236583 [0] sllidar_no: selected interface "lo" is not multicast-capable: disabling multicast
+[sllidar_node-3] [INFO] [1795177192.255796577] [sllidar_node]: SLLidar running on ROS2 package SLLidar.ROS2 SDK Version:1.0.1, SLLIDAR SDK Version:2.1.0
+[sllidar_node-3] [INFO] [1795177192.272032769] [sllidar_node]: SLLidar S/N: 87D8ED95C4E493CAA5E69EF016084B6E
+[sllidar_node-3] [INFO] [1795177192.272176838] [sllidar_node]: Firmware Ver: 1.29
+[sllidar_node-3] [INFO] [1795177192.272228508] [sllidar_node]: Hardware Rev: 7
+[sllidar_node-3] [INFO] [1795177192.276381206] [sllidar_node]: SLLidar health status : 0
+[sllidar_node-3] [INFO] [1795177192.276567413] [sllidar_node]: SLLidar health status : OK.
+[sllidar_node-3] [INFO] [1795177192.517268550] [sllidar_node]: current scan mode: Sensitivity, sample rate: 8 Khz, max_distance: 12.0 m, scan frequency:10.0 Hz, 
+[obstacle_node-4] 1795177193.335901 [0] obstacle_n: selected interface "lo" is not multicast-capable: disabling multicast
+[esp32_bridge-1] 1795177193.486841 [0] esp32_brid: selected interface "lo" is not multicast-capable: disabling multicast
+[obstacle_node-4] [INFO] [1795177193.663890445] [obstacle_node]: Obstacole: laser_yaw -1.2 grd, flip False, siguranta 0.30 s + 3 cm
+[mpc_node-2] 1795177194.048661 [0]   mpc_node: selected interface "lo" is not multicast-capable: disabling multicast
+[esp32_bridge-1] [INFO] [1795177194.340210161] [esp32_bridge]: ESP32: STREAM,start
+[esp32_bridge-1] [INFO] [1795177194.341533661] [esp32_bridge]: Punte ESP32 pe /dev/esp32 (115200 baud)
+[esp32_bridge-1] [INFO] [1795177194.359266903] [esp32_bridge]: ESP32 stare: stream, corectie PD, pinpoint ok
+[mpc_node-2] [INFO] [1795177194.564770088] [mpc_node]: MPC: Ts 0.10 s, N 20 (2.0 s), 60 variabile, solver qpoases; traseu traseu [1.0, 0.5, 1.0, 1.5], 50 cm/s, 36.9 s
+[mpc_node-2] [INFO] [1795177194.575227357] [mpc_node]: Start de la (-0.000, 0.000, 0.0 grd), traseul porneste in 1.0 s
+[esp32_bridge-1] [INFO] [1795177194.688474216] [esp32_bridge]: ESP32 stare: stream, corectie PD, pinpoint ok, are plan
+[obstacle_node-4] [INFO] [1795177198.767693657] [obstacle_node]: 40 scanari, 677 puncte, 64 obstacole pentru MPC, 8.8 ms/scanare, 438 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177198.951960897] [esp32_bridge]: telemetrie 237 cadre, 44 planuri trimise, CRC gresit 0, imprastierea ceasului 11.2 ms
+[obstacle_node-4] [INFO] [1795177203.872129216] [obstacle_node]: 80 scanari, 594 puncte, 107 obstacole pentru MPC, 8.8 ms/scanare, 657 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177203.951954549] [esp32_bridge]: telemetrie 487 cadre, 94 planuri trimise, CRC gresit 0, imprastierea ceasului 16.6 ms
+[esp32_bridge-1] [INFO] [1795177208.952127987] [esp32_bridge]: telemetrie 737 cadre, 144 planuri trimise, CRC gresit 0, imprastierea ceasului 11.4 ms
+[obstacle_node-4] [INFO] [1795177208.995917753] [obstacle_node]: 120 scanari, 673 puncte, 90 obstacole pentru MPC, 8.9 ms/scanare, 786 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177213.952096098] [esp32_bridge]: telemetrie 987 cadre, 194 planuri trimise, CRC gresit 0, imprastierea ceasului 12.3 ms
+[obstacle_node-4] [INFO] [1795177214.091106605] [obstacle_node]: 160 scanari, 637 puncte, 78 obstacole pentru MPC, 9.0 ms/scanare, 898 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177218.951992392] [esp32_bridge]: telemetrie 1237 cadre, 244 planuri trimise, CRC gresit 0, imprastierea ceasului 24.8 ms
+[obstacle_node-4] [INFO] [1795177219.190020020] [obstacle_node]: 200 scanari, 623 puncte, 74 obstacole pentru MPC, 9.1 ms/scanare, 1075 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177223.952619573] [esp32_bridge]: telemetrie 1487 cadre, 294 planuri trimise, CRC gresit 0, imprastierea ceasului 11.7 ms
+[obstacle_node-4] [INFO] [1795177224.272880844] [obstacle_node]: 240 scanari, 638 puncte, 105 obstacole pentru MPC, 9.0 ms/scanare, 1348 puncte izolate ignorate
+[esp32_bridge-1] [INFO] [1795177228.952127150] [esp32_bridge]: telemetrie 1737 cadre, 344 planuri trimise, CRC gresit 0, imprastierea ceasului 11.1 ms
+[obstacle_node-4] [INFO] [1795177229.357855196] [obstacle_node]: 280 scanari, 639 puncte, 104 obstacole pentru MPC, 9.0 ms/scanare, 1484 puncte izolate ignorate
+[mpc_node-2] [INFO] [1795177233.876334287] [mpc_node]: MPC gata: 393 planuri, rezolvare mediana 24.4 ms, max 56.1 ms, porniri din masurare 0
+[esp32_bridge-1] [INFO] [1795177233.952125469] [esp32_bridge]: telemetrie 1987 cadre, 393 planuri trimise, CRC gresit 0, imprastierea ceasului 15.2 ms
+[esp32_bridge-1] [INFO] [1795177234.102428707] [esp32_bridge]: STOP trimis (niciun plan de 250 ms)
+[esp32_bridge-1] [INFO] [1795177234.114562648] [esp32_bridge]: ESP32: STREAM,stop,jetson,cadre gresite 0
+[obstacle_node-4] [INFO] [1795177234.442861013] [obstacle_node]: 320 scanari, 601 puncte, 43 obstacole pentru MPC, 8.8 ms/scanare, 1864 puncte izolate ignorate
+[mpc_node-2] 
+[mpc_node-2] qpOASES -- An Implementation of the Online Active Set Strategy.
+[mpc_node-2] Copyright (C) 2007-2015 by Hans Joachim Ferreau, Andreas Potschka,
+[mpc_node-2] Christian Kirches et al. All rights reserved.
+[mpc_node-2] 
+[mpc_node-2] qpOASES is distributed under the terms of the 
+[mpc_node-2] GNU Lesser General Public License 2.1 in the hope that it will be 
+[mpc_node-2] useful, but WITHOUT ANY WARRANTY; without even the implied warranty 
+[mpc_node-2] of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
+[mpc_node-2] See the GNU Lesser General Public License for more details.
+[mpc_node-2] 
+[mpc_node-2] 
+[mpc_node-2] qpOASES -- An Implementation of the Online Active Set Strategy.
+[mpc_node-2] Copyright (C) 2007-2015 by Hans Joachim Ferreau, Andreas Potschka,
+[mpc_node-2] Christian Kirches et al. All rights reserved.
+[mpc_node-2] 
+[mpc_node-2] qpOASES is distributed under the terms of the 
+[mpc_node-2] GNU Lesser General Public License 2.1 in the hope that it will be 
+[mpc_node-2] useful, but WITHOUT ANY WARRANTY; without even the implied warranty 
+[mpc_node-2] of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
+[mpc_node-2] See the GNU Lesser General Public License for more details.
+[mpc_node-2] 
+[INFO] [mpc_node-2]: process has finished cleanly [pid 31]
+[INFO] [obstacle_node-4]: sending signal 'SIGINT' to process[obstacle_node-4]
+[INFO] [sllidar_node-3]: sending signal 'SIGINT' to process[sllidar_node-3]
+[INFO] [esp32_bridge-1]: sending signal 'SIGINT' to process[esp32_bridge-1]
+[sllidar_node-3] [INFO] [1795177235.550966253] [sllidar_node]: Stop motor
+[INFO] [sllidar_node-3]: process has finished cleanly [pid 33]
+[INFO] [obstacle_node-4]: process has finished cleanly [pid 35]
+[INFO] [esp32_bridge-1]: process has finished cleanly [pid 29]
