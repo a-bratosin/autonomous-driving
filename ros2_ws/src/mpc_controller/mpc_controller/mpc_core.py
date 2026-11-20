@@ -172,7 +172,7 @@ class MpcQP(object):
         nc, lab = connected_components(g, directed=False)
         return lab, nc
 
-    def _sides(self, obs, lab, nc, ref):
+    def _sides(self, obs, lab, nc, ref, path_pts=None):
         """Pentru fiecare obstacol: pe ce parte a traseului il ocolim (+1 stanga, -1 dreapta,
         0 = traseul trece oricum pe langa). Se alege ocolirea mai scurta; partea aleasa se
         pastreaza (side_mem) cat timp cealalta nu e mai scurta cu peste side_hyst."""
@@ -184,9 +184,16 @@ class MpcQP(object):
         k0 = int(np.argmax(np.hypot(V[:, 0], V[:, 1]) > 1e-3))
         sp0 = math.hypot(V[k0, 0], V[k0, 1])
         t0 = V[k0] / sp0 if sp0 > 1e-3 else np.zeros(2)
+        tree = cKDTree(path_pts) if path_pts is not None and len(path_pts) > 1 else None
         for q in range(nc):
             P = obs[lab == q]
             cen = P.mean(axis=0)
+            if tree is not None and np.min(tree.query(P)[0]) >= self.d_safe:
+                # traseul real de acum inainte (orizontul + inca ~1.2 m) trece oricum la
+                # cel putin d_safe de tot obstacolul: nu e nevoie de ocolire. Fara asta, pe
+                # un circuit cu curbe, prelungirea in linie dreapta facea obstacolele din
+                # afara curbelor sa para pe traseu (Suzuka: abateri de 16 cm, in simulare)
+                continue
             k = int(np.argmin(np.hypot(R[:, 0] - cen[0], R[:, 1] - cen[1])))
             sp = math.hypot(V[k, 0], V[k, 1])
             if sp < 1e-3:
@@ -248,7 +255,8 @@ class MpcQP(object):
             self.side_mem = []
             return A, lb
         lab, nc = self.cluster(obs)
-        sides = self._sides(obs, lab, nc, ref)
+        path_pts = np.vstack([ref[:, :2]] + ([np.asarray(path)[:, :2]] if path is not None and len(path) else []))
+        sides = self._sides(obs, lab, nc, ref, path_pts)
 
         sp = np.hypot(V[:, 0], V[:, 1])
         T = np.where(sp[:, None] > 1e-3, V / np.maximum(sp, 1e-9)[:, None], 0.0)   # N x 2

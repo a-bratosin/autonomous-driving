@@ -36,7 +36,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
-from mpc_controller.mpc_core import MpcQP, PlacedRef, TimeGovernor, make_reference, wrap_pi
+from mpc_controller.mpc_core import MpcQP, PlacedRef, TimeGovernor, make_reference, path_ahead, wrap_pi
 
 
 def yaw_q(yaw):
@@ -248,7 +248,8 @@ class MpcNode(Node):
 
         blk = self.ref.block(tau, self.N, self.Ts)
         t0 = time.perf_counter()
-        traj, _, info = self.mpc.solve(x0, blk, obs)
+        ahead = path_ahead(self.ref, tau, self.N, self.Ts) if obs is not None else None
+        traj, _, info = self.mpc.solve(x0, blk, obs, ahead)
         ms = (time.perf_counter() - t0) * 1e3
         self.solve_ms.append(ms)
         if traj is None:

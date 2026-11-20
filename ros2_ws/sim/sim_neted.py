@@ -20,7 +20,7 @@ for mp in maps:
         while tau < ref.T + 1.5 and t < 30:
             tau = gov.step(ref, t, 0.1, st[:2], m.blocked)
             near = obs[np.hypot(obs[:, 0] - st[0], obs[:, 1] - st[1]) < 2.5]
-            t0 = time.perf_counter(); traj, acc, info = m.solve(st, ref.block(tau, 20, 0.1), near); ms.append((time.perf_counter() - t0) * 1e3)
+            t0 = time.perf_counter(); traj, acc, info = m.solve(st, ref.block(tau, 20, 0.1), near, C.path_ahead(ref, tau, 20, 0.1)); ms.append((time.perf_counter() - t0) * 1e3)
             rpm = max(rpm, max(np.max(np.abs(C.wheel_rpm(q[3], q[4], q[5], q[2]))) for q in traj[:11]))
             A.append(math.hypot(acc[0, 0], acc[0, 1]))
             st = traj[1].copy(); X.append(st.copy()); t += 0.1

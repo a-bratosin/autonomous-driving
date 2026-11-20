@@ -14,7 +14,7 @@ st = np.zeros(6); t = -1.0; gov = TimeGovernor(); tau = t; ms = []; qp = []
 while tau < ref.T + 1.0 and t < 30:
     tau = gov.step(ref, t, 0.1, st[:2], m.blocked)
     near = obs[np.hypot(obs[:, 0] - st[0], obs[:, 1] - st[1]) < 2.5]
-    t0 = time.perf_counter(); traj, _, info = m.solve(st, ref.block(tau, 20, 0.1), near); ms.append((time.perf_counter() - t0) * 1e3)
+    t0 = time.perf_counter(); traj, _, info = m.solve(st, ref.block(tau, 20, 0.1), near, C.path_ahead(ref, tau, 20, 0.1)); ms.append((time.perf_counter() - t0) * 1e3)
     st = traj[1].copy(); t += 0.1
 ms = np.array(ms)
 print(SOLV, 'variabile %d, randuri %d: rezolvare med %.0f, p90 %.0f, max %.0f ms; peste 80 ms: %d din %d; final (%.2f, %.2f)' % (m.n, m.m, np.median(ms), np.percentile(ms, 90), ms.max(), (ms > 80).sum(), len(ms), st[0], st[1]))
