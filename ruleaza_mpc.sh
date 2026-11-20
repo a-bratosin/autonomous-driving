@@ -9,7 +9,7 @@
 #   RPM=170 ./ruleaza_mpc.sh ...   -> limita rotilor in plan (implicit 190; mai mic = mai mult
 #                                     loc pentru corectia ESP32 in manevre bruste)
 # Logurile: ros2_ws/loguri/NUME_tele.csv (telemetria, ca la stream_test.py), NUME_mpc.csv
-# si, cu LIDAR=1, NUME_obs.csv.
+# si, cu LIDAR=1, NUME_obs.csv. Toata iesirea (si mesajele ESP32) in NUME_launch.log.
 set -e
 NAME=${1:?nume}; TRAJ=${2:?traseu}; ARGS=${3:?argumente}; V=${4:-30.0}
 PORT=${PORT:-/dev/esp32}
@@ -21,6 +21,9 @@ if [ "${LIDAR:-0}" = "1" ]; then
     LIDAR_PORT=${LIDAR_PORT:-/dev/rplidar}
     LIDAR_DEV=(--device "$LIDAR_PORT"); LIDAR_ARG="use_lidar:=true lidar_port:=$LIDAR_PORT"
 fi
+# exec: semnalul de oprire (Ctrl+C, timeout) ajunge direct la container; iesirea se
+# copiaza in NUME_launch.log prin tee, intr-un proces separat
+exec > >(tee "ros2_ws/loguri/${NAME}_launch.log") 2>&1
 exec docker run --rm "${TTY[@]}" --net=host --ipc=host --device "$PORT" "${LIDAR_DEV[@]}" \
     -v "$(pwd)/ros2_ws:/root/ros2_ws" jetson-ros-env bash -c "
 source /opt/ros/humble/setup.bash && source /root/ros2_ws/install/setup.bash &&
