@@ -547,7 +547,64 @@ class HoldRef(object):
         return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def make_reference(kind, args, v, acc):
+class FileTrackRef(object):
+    """Traseu inchis din fisier (x, y si curbura pe o polilinie deasa, de ex. un B-spline:
+    trasee/suzuka_spline.npy), parcurs de `turns` ori cu VITEZA DUPA CURBURA:
+        v(s) = min(v_max, sqrt(a_lat / |k(s)|)),
+    apoi o trecere inainte si una inapoi ca acceleratia pe drum sa nu depaseasca a_long;
+    pleaca si se opreste din repaus. Fata ramane fixa (along = False) sau urmeaza drumul.
+    Coordonatele din fisier sunt fata de start, cu x = directia de plecare."""
+
+    def __init__(self, path_file, turns=1.0, a_lat=0.5, v=50.0, acc=60.0, along=False):
+        D = np.load(path_file)
+        xy, k = D[:, :2], D[:, 2]
+        seg = np.hypot(*np.diff(xy, axis=0).T)
+        lap = float(seg.sum() + math.hypot(*(xy[0] - xy[-1])))
+        n_lap = len(xy)
+        reps = int(math.ceil(turns)) + 1
+        XY = np.vstack([xy] * reps)
+        K = np.concatenate([k] * reps)
+        S = np.r_[0.0, np.cumsum(np.hypot(*np.diff(XY, axis=0).T))]
+        L = turns * lap
+        m = S <= L + 1e-9
+        self.S, self.XY, K = S[m], XY[m], K[m]
+        vmax, alat, along_acc = v / 100.0, a_lat, acc / 100.0
+        vl = np.minimum(vmax, np.sqrt(alat / np.maximum(np.abs(K), 1e-6)))
+        vl[0] = vl[-1] = 0.0
+        ds = np.diff(self.S)
+        for i in range(1, len(vl)):                       # inainte: accelerarea
+            vl[i] = min(vl[i], math.sqrt(vl[i - 1] ** 2 + 2 * along_acc * ds[i - 1]))
+        for i in range(len(vl) - 2, -1, -1):              # inapoi: franarea
+            vl[i] = min(vl[i], math.sqrt(vl[i + 1] ** 2 + 2 * along_acc * ds[i]))
+        self.V = vl
+        vm = np.maximum((vl[1:] + vl[:-1]) / 2, 1e-3)
+        self.Tt = np.r_[0.0, np.cumsum(ds / vm)]
+        self.T = float(self.Tt[-1])
+        d = np.gradient(self.XY, axis=0)
+        self.Tan = d / np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+        self.H = np.zeros(len(self.S))
+        if along:
+            ang = np.unwrap(np.arctan2(self.Tan[:, 1], self.Tan[:, 0]))
+            self.H = ang - ang[0]
+        self.lap, self.v_min = lap, float(np.min(vl[1:-1])) if len(vl) > 2 else 0.0
+
+    def at(self, t):
+        if t <= 0:
+            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        t = min(t, self.T)
+        i = int(np.clip(np.searchsorted(self.Tt, t) - 1, 0, len(self.Tt) - 2))
+        u = (t - self.Tt[i]) / max(self.Tt[i + 1] - self.Tt[i], 1e-9)
+        x, y = self.XY[i] + u * (self.XY[i + 1] - self.XY[i])
+        h = self.H[i] + u * (self.H[i + 1] - self.H[i])
+        v = self.V[i] + u * (self.V[i + 1] - self.V[i])
+        tx, ty = self.Tan[i]
+        w = (self.H[i + 1] - self.H[i]) / max(self.Tt[i + 1] - self.Tt[i], 1e-9)
+        if t >= self.T:
+            v, w = 0.0, 0.0
+        return (float(x), float(y), float(h), float(v * tx), float(v * ty), float(w))
+
+
+def make_reference(kind, args, v, acc, path_file=''):
     if kind in ('elipsa', 'ellipse'):
         a, b = args[0], args[1]
         turns = args[2] if len(args) > 2 else 1.0
@@ -562,6 +619,12 @@ def make_reference(kind, args, v, acc):
         return LineRef(args[0], args[1], args[2] if len(args) > 2 else 0.0, v, acc)
     if kind in ('tine', 'hold'):
         return HoldRef()
+    if kind in ('traseu', 'track'):
+        # args: [ture, a_lat (m/s^2), mod (0 fata fixa / 1 pe directia de mers)]
+        turns = args[0] if len(args) > 0 else 1.0
+        a_lat = args[1] if len(args) > 1 else 0.5
+        along = bool(args[2]) if len(args) > 2 else False
+        return FileTrackRef(path_file, turns, a_lat, v, acc, along)
     raise ValueError('traiectorie necunoscuta: %s' % kind)
 
 

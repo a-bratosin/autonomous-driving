@@ -68,6 +68,7 @@ class MpcNode(Node):
         # linie dx dy du | tine. Lungimi in cm, unghiuri in grade; v cm/s, acc cm/s^2.
         d('traj', 'elipsa')
         d('traj_args', [60.0, 35.0, 1.0, 0.0])
+        d('traj_file', '/root/ros2_ws/trasee/suzuka_spline.npy')   # pentru traj 'traseu'
         d('v', 30.0)
         d('acc', 60.0)
         d('start_delay', 1.0)         # s de stat pe loc inainte de traseu
@@ -117,7 +118,7 @@ class MpcNode(Node):
         self.gov = TimeGovernor() if bool(g('governor')) else None
         self.blocked_since = None
         args = list(g('traj_args'))
-        self.ref_shape = make_reference(g('traj'), args, float(g('v')), float(g('acc')))
+        self.ref_shape = make_reference(g('traj'), args, float(g('v')), float(g('acc')), g('traj_file'))
         self.start_delay, self.settle = float(g('start_delay')), float(g('settle'))
         self.init_from_plan = bool(g('init_from_plan'))
         self.reset_pos, self.reset_h = float(g('reset_pos')), float(g('reset_h'))
