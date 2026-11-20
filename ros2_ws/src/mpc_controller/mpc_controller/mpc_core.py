@@ -555,7 +555,7 @@ class FileTrackRef(object):
     pleaca si se opreste din repaus. Fata ramane fixa (along = False) sau urmeaza drumul.
     Coordonatele din fisier sunt fata de start, cu x = directia de plecare."""
 
-    def __init__(self, path_file, turns=1.0, a_lat=0.5, v=50.0, acc=60.0, along=False):
+    def __init__(self, path_file, turns=1.0, a_lat=0.5, v=50.0, acc=60.0, along=False, w_lim=1.5):
         D = np.load(path_file)
         xy, k = D[:, :2], D[:, 2]
         seg = np.hypot(*np.diff(xy, axis=0).T)
@@ -570,6 +570,10 @@ class FileTrackRef(object):
         self.S, self.XY, K = S[m], XY[m], K[m]
         vmax, alat, along_acc = v / 100.0, a_lat, acc / 100.0
         vl = np.minimum(vmax, np.sqrt(alat / np.maximum(np.abs(K), 1e-6)))
+        if along:
+            # cu fata pe directia de mers robotul se roteste cu w = v |k|: si viteza de
+            # rotire e limitata (in acul de par, raza 3 cm, w = 33 rad/s la 1 m/s)
+            vl = np.minimum(vl, w_lim / np.maximum(np.abs(K), 1e-6))
         vl[0] = vl[-1] = 0.0
         ds = np.diff(self.S)
         for i in range(1, len(vl)):                       # inainte: accelerarea
@@ -620,11 +624,12 @@ def make_reference(kind, args, v, acc, path_file=''):
     if kind in ('tine', 'hold'):
         return HoldRef()
     if kind in ('traseu', 'track'):
-        # args: [ture, a_lat (m/s^2), mod (0 fata fixa / 1 pe directia de mers)]
+        # args: [ture, a_lat (m/s^2), mod (0 fata fixa / 1 pe directia de mers), w_lim (rad/s)]
         turns = args[0] if len(args) > 0 else 1.0
         a_lat = args[1] if len(args) > 1 else 0.5
         along = bool(args[2]) if len(args) > 2 else False
-        return FileTrackRef(path_file, turns, a_lat, v, acc, along)
+        w_lim = args[3] if len(args) > 3 else 1.5
+        return FileTrackRef(path_file, turns, a_lat, v, acc, along, w_lim)
     raise ValueError('traiectorie necunoscuta: %s' % kind)
 
 
