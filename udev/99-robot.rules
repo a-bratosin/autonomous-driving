@@ -5,8 +5,8 @@
 # Daca muti cablurile, regulile nu mai corespund: vezi portul cu
 #   udevadm info -q property -n /dev/ttyUSB0 | grep ID_PATH
 #
-# Instalare (o singura data):
-#   sudo cp ~/project_mpc/udev/99-robot.rules /etc/udev/rules.d/
+# Instalare (o singura data, din radacina repo-ului):
+#   sudo cp udev/99-robot.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 #   ls -l /dev/esp32 /dev/rplidar
 

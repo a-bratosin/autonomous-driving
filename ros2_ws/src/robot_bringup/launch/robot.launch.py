@@ -7,9 +7,10 @@ from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
@@ -37,8 +38,9 @@ def generate_launch_description():
         return PythonExpression(["'' if '", log_dir, "' == '' else '", log_dir, "/' + '", run_name,
                                  "' + '", suffix, "'"])
 
-    sllidar_launch = os.path.join(get_package_share_directory('sllidar_ros2'),
-                                  'launch', 'sllidar_a1_launch.py')
+    sllidar_launch = PathJoinSubstitution([
+        FindPackageShare('sllidar_ros2'), 'launch', 'sllidar_a1_launch.py'
+    ])
 
     lidar_on = PythonExpression(["'", use_lidar, "'.lower() == 'true'"])
     mpc = Node(

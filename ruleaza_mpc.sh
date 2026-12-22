@@ -24,7 +24,18 @@ fi
 # exec: semnalul de oprire (Ctrl+C, timeout) ajunge direct la container; iesirea se
 # copiaza in NUME_launch.log prin tee, intr-un proces separat
 exec > >(tee "ros2_ws/loguri/${NAME}_launch.log") 2>&1
-exec docker run --rm "${TTY[@]}" --net=host --ipc=host --device "$PORT" "${LIDAR_DEV[@]}" \
+exec docker run --rm "${TTY[@]}" --net=host --ipc=host \
+    --security-opt seccomp=unconfined \
+    --device "$PORT" "${LIDAR_DEV[@]}" \
     -v "$(pwd)/ros2_ws:/root/ros2_ws" jetson-ros-env bash -c "
-source /opt/ros/humble/setup.bash && source /root/ros2_ws/install/setup.bash &&
-ros2 launch robot_bringup robot.launch.py port:=$PORT run:=$NAME traj:=$TRAJ traj_args:='$ARGS' v:=$V v_max:=${VMAX:-0.6} rpm_max:=${RPM:-190.0} $LIDAR_ARG"
+set -e
+source /opt/ros/humble/setup.bash
+if [ -f /opt/sllidar_ws/install/setup.bash ]; then
+    source /opt/sllidar_ws/install/setup.bash
+fi
+if [ ! -f /root/ros2_ws/install/setup.bash ]; then
+    echo '>> ros2_ws nu e compilat; rulez colcon build...'
+    cd /root/ros2_ws && colcon build --symlink-install
+fi
+source /root/ros2_ws/install/setup.bash
+exec ros2 launch robot_bringup robot.launch.py port:=$PORT run:=$NAME traj:=$TRAJ traj_args:='$ARGS' v:=$V v_max:=${VMAX:-0.6} rpm_max:=${RPM:-190.0} $LIDAR_ARG"

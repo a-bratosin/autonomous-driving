@@ -25,14 +25,19 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip && \
     python3 -m pip install --no-cache-dir --default-timeout=1000 \
         "casadi>=3.6,<3.7" scipy numpy pyserial
 
-WORKDIR /root/ros2_ws/src_external
-RUN git clone --depth 1 https://github.com/Slamtec/sllidar_ros2.git
-
 ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ENV ROS_LOCALHOST_ONLY=1
 ENV MAKEFLAGS="-j2"
 
+# sllidar_ros2 intr-un underlay separat (/opt/sllidar_ws), ca sa nu fie
+# ascuns cand se monteaza host-ul pe /root/ros2_ws.
+WORKDIR /opt/sllidar_ws/src
+RUN git clone --depth 1 https://github.com/Slamtec/sllidar_ros2.git
+WORKDIR /opt/sllidar_ws
+RUN bash -c "source /opt/ros/humble/setup.bash && colcon build --parallel-workers 2 --cmake-args -DCMAKE_BUILD_TYPE=Release"
+
 RUN echo "source /opt/ros/humble/setup.bash" >> /root/.bashrc && \
+    echo "[ -f /opt/sllidar_ws/install/setup.bash ] && source /opt/sllidar_ws/install/setup.bash" >> /root/.bashrc && \
     echo "[ -f /root/ros2_ws/install/setup.bash ] && source /root/ros2_ws/install/setup.bash" >> /root/.bashrc
 
 WORKDIR /root/ros2_ws
